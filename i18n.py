@@ -171,6 +171,14 @@ EN = {
     "📄 Оферта": "📄 Offer",
     "📦 Складова наличност": "📦 Stock",
     "🏗️ 3D план": "🏗️ 3D Plan",
+    "✏️ Таблица 1": "✏️ Table 1",
+    "2. Таблица 1": "2. Table 1",
+    "🔗 Обединени елементи": "🔗 Merged elements",
+    "🔗 Обединен елемент {name} - {n} части": "🔗 Merged element {name} - {n} parts",
+    "Частите на всеки обединен елемент - за промяна на дължините и дебелините. Изтрито име в „🔗 Обединен елемент“ - "
+    "частта става отделен елемент. Местата на частите - в 3D плана (таб 1).":
+        "The parts of each merged element - to change the lengths and thicknesses. A deleted name in "
+        "“🔗 Merged element” makes the part a separate element. The places of the parts - in the 3D plan (tab 1).",
 
     # Таб 2 - 3D план на етажа (22.11.2026)
     "2. 3D план": "2. 3D plan",
