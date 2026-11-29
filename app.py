@@ -29,6 +29,7 @@ from i18n import t, t_item, init_language, language_switch, lang as ui_lang, MAN
 from doc_lang import DOC_FLAGS, DOC_LANGUAGES, document_language, dt, dt_num
 from floor_plan import (ROW_WIDTH_CM, apply_floor_edit, apply_floor_group, close_gaps, default_positions,
                         drawing_places, floor_component, gemini_outlines, generate_floor_pdf, group_layouts, group_of,
+                        group_top_png,
                         keep_concrete, pdf_shapes, piece_boxes, piece_plan, touching_ends)
 
 init_language()
@@ -1035,7 +1036,8 @@ def build_drawing_elements(df):
             positions = {p["id"]: p["group_pos"] for p in pieces if p["group_pos"]}
             elements[start]["group_head"] = {
                 "name": group_label(group), "parts": [p["label"] for p in pieces], "bom": bom,
-                "pieces": pieces, "positions": default_positions(pieces, positions)}
+                "pieces": pieces, "positions": default_positions(pieces, positions),
+                "size": len(elements) - start}   # в PDF-а - един елемент вместо частите (29.11.2026)
     return elements
 
 # === Преглед на елементите под таблицата ===
@@ -1095,6 +1097,43 @@ def render_element_preview(idx, row):
         st.image(top_png, caption=t("Изглед отгоре"), width=700)
         if st.checkbox(t("Покажи изгледа отпред"), key=f"preview_front_{idx}"):
             st.image(preview_front_png(row_items, plan_sig), caption=t("Изглед отпред"), width=900)
+
+@st.cache_data(show_spinner=False, max_entries=100)
+def preview_group_png(rows_items, plan_sig=""):
+    """Изгледът отгоре (PNG) на обединен елемент - частите на местата им от 3D плана."""
+    pieces = floor_pieces(pd.DataFrame([dict(items) for items in rows_items]).reset_index(drop=True))
+    return group_top_png(pieces, default_positions(pieces, {p["id"]: p["group_pos"] for p in pieces if p["group_pos"]}))
+
+def render_group_preview(group, rows):
+    """
+    Обединен елемент в прегледа (потребителят, 29.11.2026, снимка „Преразглеждане на елементите“): едно сгъваемо поле
+    вместо частите - частите с размерите, общите бройки, изгледът отгоре на целия елемент, изгледите отпред на частите.
+    """
+    parts = [(idx, row, str(row.get("type", "wall"))) for idx, row in rows.iterrows()]
+    labels = [format_element_label(elem_type, row.get("name", "")) for _idx, row, elem_type in parts]
+    dims = "; ".join(f"{label} ({t_item(element_dims_and_area(elem_type, row)[0])})"
+                     for label, (_idx, row, elem_type) in zip(labels, parts))
+    with st.expander(f"{t('🔗 Обединен елемент {name}', name=group)} — {dims}, 1 {t('бр.')}"):
+        for _idx, row, _type in parts:
+            for w in check_element_dimensions(row):
+                st.warning(w)
+        try:
+            totals = {}
+            for _idx, row, elem_type in parts:
+                for word, qty in preview_counts(elem_type, row):
+                    totals[word] = totals.get(word, 0) + qty
+            top_png = preview_group_png(tuple(tuple(row.items()) for _idx, row, _type in parts),
+                                        repr(st.session_state.get("group_plan_signature")))
+        except Exception as e:
+            st.error(t("Елементът не може да се начертае - проверете размерите ({error}).", error=e))
+            return
+        st.markdown(t("Количества ({n} бр.): ", n=1)
+                    + " ".join(f":gray-badge[{qty} {t(word)}]" for word, qty in totals.items()))
+        st.image(top_png, caption=t("Изглед отгоре"), width=700)
+        if st.checkbox(t("Покажи изгледа отпред"), key=f"preview_front_group_{group}_{parts[0][0]}"):
+            for label, (_idx, row, elem_type) in zip(labels, parts):
+                st.image(preview_front_png(tuple(row.items()), stock_plan_signature(elem_type, row)),
+                         caption=f"{label} - {t('Изглед отпред')}", width=900)
 
 def format_element_label(elem_type, name):
     name_str = str(name).strip() if name else ""
@@ -1551,10 +1590,11 @@ col_back.button(t("← Проекти"), on_click=close_project, use_container_w
                 help=t("Записва таблицата и се връща към списъка с проекти."))
 
 load_stock_once()  # преди табовете - предупрежденията за наличността са и в табове 1 и 3
-# 3D планът - веднага след таблица 1 (потребителят, 25.11.2026); номерата - по реда на табовете (26.11.2026)
+# номерата - по реда на табовете (26.11.2026); 3D планът - в таб 1 на мястото на таблица 1, таблица 1 - в таб 2
+# „Таблица 1“ (потребителят, 29.11.2026)
 tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([t(label) for label in (
     "📐 Чертеж и Редактиране",
-    "🏗️ 3D план",
+    "✏️ Таблица 1",
     "🧱 Кофражни Елементи и Панели TEKO",
     "📄 PDF Чертежи",
     "📄 Оферта",
@@ -1858,6 +1898,11 @@ with tab1:
         st.markdown(t(MANUAL_HELP_BG))
 
     st.divider()
+    floor_box = st.container()     # 3D планът - чертае се, след като таблица 1 (таб 2) е обработена
+    preview_box = st.container()   # прегледът на елементите - под 3D плана
+
+with tab2:
+    st.header(t("2. Таблица 1"))
     st.subheader(t("📏 Стандартна височина на етажа"))
     std_choice = st.radio(
         t("Стандартна височина за всички елементи:"),
@@ -1910,7 +1955,7 @@ with tab1:
     if named:
         render_drawing_manager(groups)
     with st.form("manual_elements_form"):
-        edited_groups = []
+        edited_groups, merged = [], []
         for i, (dname, part) in enumerate(groups):
             if named:   # отделна таблица за всеки чертеж, под заглавие
                 title = (t("📄 Чертеж {i}: {name}", i=i + 1, name=dname) if dname
@@ -1921,8 +1966,12 @@ with tab1:
             # (и при празна таблица - празен списък pandas го прави float, затова изрично текст)
             part = part.assign(group=pd.Series([group_of({"group": v}) for v in part.get("group", [None] * len(part))],
                                                index=part.index, dtype="string"))
+            # частите на обединените елементи - в отделния раздел под таблиците (потребителят, 29.11.2026)
+            in_group = part["group"].fillna("").str.strip() != ""
+            for gname in dict.fromkeys(part.loc[in_group, "group"]):
+                merged.append((i, dname, gname, part[part["group"] == gname]))
             edited = st.data_editor(
-                part,
+                part[~in_group],
                 num_rows="delete",  # нов ред - само с „➕ Добави елемент“, без „+“ под всяка колона
                 column_config=element_column_config(),
                 column_order=TABLE_COLUMNS,
@@ -1930,7 +1979,24 @@ with tab1:
                 use_container_width=True,
                 key=f"{TABLE_EDITOR_KEY}_{i}"
             )
-            edited_groups.append((dname, edited))
+            edited_groups.append((dname, [edited]))
+        if merged:   # всеки обединен елемент - сгънато поле с частите му (дължини, дебелини ...)
+            st.markdown("#### " + t("🔗 Обединени елементи"))
+            st.caption(t("Частите на всеки обединен елемент - за промяна на дължините и дебелините. Изтрито име в "
+                         "„🔗 Обединен елемент“ - частта става отделен елемент. Местата на частите - в 3D плана "
+                         "(таб 1)."))
+            for j, (i, dname, gname, gpart) in enumerate(merged):
+                title = t("🔗 Обединен елемент {name} - {n} части", name=gname, n=len(gpart))
+                if named:
+                    title += " | " + (t("Чертеж {i}: {name}", i=i + 1, name=dname) if dname
+                                      else t("Без чертеж (въведени ръчно)"))
+                with st.expander(title):
+                    edited = st.data_editor(gpart, num_rows="delete", column_config=element_column_config(),
+                                            column_order=TABLE_COLUMNS, hide_index=True, use_container_width=True,
+                                            key=f"{TABLE_EDITOR_KEY}_g{j}")
+                edited_groups[i][1].append(edited)
+        # редовете - пак в реда на таблицата (индексът е от записаните данни)
+        edited_groups = [(dname, pd.concat(parts).sort_index(kind="stable")) for dname, parts in edited_groups]
 
         # „Към кой чертеж?“ - съществуващите таблици, „Без чертеж“ (и когато я няма - създава се) и нова таблица
         # с име (потребителят, 23.11.2026); формата не презарежда при избор, затова името е винаги видимо
@@ -1996,6 +2062,11 @@ with tab1:
     show_stock_layout_notes(df_saved)
     show_stock_warnings(df_saved)
 
+def render_elements_preview():
+    """
+    „👁 Преглед на елементите“ под 3D плана в таб 1 (контейнерът preview_box). Вика се в края на файла - обединеният
+    елемент ползва floor_pieces() и др., описани по-долу (иначе „name 'floor_pieces' is not defined“).
+    """
     st.subheader(t("👁 Преглед на елементите"))
     st.caption(t("Прегледът показва записаните данни - обновява се след „Запази и Изчисли“. Полетата се отварят без "
                  "презареждане; отметката „Покажи изгледа отпред“ презарежда страницата, затова първо запишете "
@@ -2010,8 +2081,15 @@ with tab1:
         if preview_named:   # по чертежи, както таблиците
             st.markdown("**" + (t("📄 Чертеж {i}: {name}", i=i + 1, name=dname) if dname
                                 else t("📄 Без чертеж (въведени ръчно)")) + "**")
+        shown = set()
+        part_groups = part.apply(group_of, axis=1) if len(part) else pd.Series(dtype=object)
         for idx, row in part.iterrows():
-            render_element_preview(idx, row)
+            group = part_groups[idx]
+            if not group:
+                render_element_preview(idx, row)
+            elif group not in shown:   # обединен елемент - едно поле на мястото на първата си част
+                shown.add(group)
+                render_group_preview(group, part[part_groups == group])
 
 # Windows не рисува флагчета-емоджи (показва „DE“) - шрифт само с флагчетата, за падащите менюта; без него
 # (напр. без интернет) остават двете букви
@@ -2895,7 +2973,7 @@ def render_floor_edit(store, pieces, drawing, fkey, result, row_width_cm, side):
 
 @st.fragment
 def render_floor_tab(df_calc, current):
-    st.header(t("2. 3D план"))
+    st.subheader(t("🏗️ 3D план"))
     if st.session_state.pop("floor_saved", False):
         st.success(t("✅ Таблица 1 е обновена и проектът е записан."))
     df_calc = df_calc.reset_index(drop=True)   # редовете по позиция - както в таблица 1 (промените от плана)
@@ -3059,7 +3137,8 @@ def render_floor_tab(df_calc, current):
                   "copy": t("⧉ Копирай"), "paste": t("📋 Постави"), "del": t("🗑 Изтрий"),
                   "copied": t("Копиран: {name} - Ctrl+V го поставя там, където е мишката.", name="{name}"),
                   "multi": t("Избрани {n} - „🔗 Обедини“ вдясно ги обединява (Ctrl + клик - добави / махни).",
-                             n="{n}")},
+                             n="{n}"),
+                  "group": t("🔗 Обединен елемент {name}", name="{name}")},
     }
     col_plan, col_side = st.columns([5, 1])   # вдясно - „➕ Нов елемент“ и „✏️ Размери“
     with col_plan:
@@ -3115,8 +3194,10 @@ df_calc = fill_default_height(st.session_state["edited_df"],
                               st.session_state.get("std_height_cm", DEFAULT_HEIGHT_CM))
 update_stock_plan(df_calc)
 update_group_plan(df_calc)
-with tab2:
+with floor_box:
     render_floor_tab(df_calc, current)
+with preview_box:
+    render_elements_preview()
 with tab3:
     render_specification_tab(df_calc)
 with tab4:
