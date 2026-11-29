@@ -1080,16 +1080,33 @@ def draw_floor_3d(ax, pieces, positions, view=VIEW_MAIN, labels=True, label_size
     ax.set_aspect('equal')
     ax.axis('off')
     if labels:
-        for p in pieces:
-            pos = positions[p["id"]]
-            top = max(b[5] for b in p["boxes"])
-            pt = np.array([pos["x"], pos["y"], top + 40])
-            ax.text(pt @ right, pt @ up, p["label"], ha='center', va='bottom', fontsize=label_size,
+        for x, y, top, text in _label_spots(pieces, positions):
+            pt = np.array([x, y, top + 40])
+            ax.text(pt @ right, pt @ up, text, ha='center', va='bottom', fontsize=label_size,
                     fontweight='bold', color='#111111', zorder=5,
                     bbox=dict(boxstyle='round,pad=0.15', fc='white', ec='none', alpha=0.75))
 
 
-def draw_floor_plan(ax, pieces, positions, label_size=6, background=None):
+def _label_spots(pieces, positions):
+    """
+    Надписите в 3D плана: [(x, y, най-горе, текст)]. Обединен елемент (потребителят, 29.11.2026) - един надпис
+    „Обединен елемент Е1“ в средата на частите му (на мястото на първата), без надписите на частите.
+    """
+    spots, groups = [], {}
+    for p in pieces:
+        pos, top = positions[p["id"]], max(b[5] for b in p["boxes"])
+        if p.get("group"):
+            if p["group"] not in groups:
+                groups[p["group"]] = len(spots)
+                spots.append([[], [], [], f"{dt('Обединен елемент')} {p['group']}"])
+            xs, ys, tops, _text = spots[groups[p["group"]]]
+            xs.append(pos["x"]), ys.append(pos["y"]), tops.append(top)
+        else:
+            spots.append([[pos["x"]], [pos["y"]], [top], p["label"]])
+    return [(float(np.mean(xs)), float(np.mean(ys)), max(tops), text) for xs, ys, tops, text in spots]
+
+
+def draw_floor_plan(ax, pieces, positions, label_size=6, background=None, labels=True):
     """Изгледът отгоре на етажа: бетонът и кофражът на местата им, имената в средата; фонът - бледо отдолу."""
     colors = {"P": (TOP_PANEL, TOP_PANEL_BORDER), "EX": (TOP_EX, TOP_PANEL_BORDER), "IN": (TOP_IN, TOP_PANEL_BORDER)}
     xs, ys = [], []
@@ -1107,8 +1124,10 @@ def draw_floor_plan(ax, pieces, positions, label_size=6, background=None):
             ax.add_patch(plt.Polygon(quad, closed=True, fc=fc, ec=ec, lw=0.2, zorder=2))
             xs += list(quad[:, 0])
             ys += list(quad[:, 1])
-        ax.text(pos["x"], pos["y"], p["label"], ha='center', va='center', fontsize=label_size, color='#111111',
-                zorder=5, bbox=dict(boxstyle='round,pad=0.1', fc='white', ec='none', alpha=0.7))
+    if labels:
+        for x, y, _top, text in _label_spots(pieces, positions):
+            ax.text(x, y, text, ha='center', va='center', fontsize=label_size, color='#111111',
+                    zorder=5, bbox=dict(boxstyle='round,pad=0.1', fc='white', ec='none', alpha=0.7))
     crop = _background_crop(background, pieces, positions)
     if crop is not None:
         arr, extent = crop
@@ -1124,13 +1143,95 @@ def draw_floor_plan(ax, pieces, positions, label_size=6, background=None):
     ax.axis('off')
 
 
-def group_view_pngs(pieces, positions, dpi=200):
-    """Обединен елемент в PDF-а с чертежите: изгледът отгоре и 3D изгледът на частите на местата им (PNG буфери)."""
+def _side_letter(i):
+    """A, B ... Z, после AA, AB ..."""
+    abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    return abc[i] if i < len(abc) else abc[i // len(abc) - 1] + abc[i % len(abc)]
+
+
+def group_side_letters(layouts, pieces, positions):
+    """
+    Обединен елемент в PDF-а (потребителят, 29.11.2026): всяка страна на целия елемент - своя буква (A, B, C ...),
+    по часовника около елемента от горе вляво; краищата - без букви. layouts и pieces - частите в един и същи ред.
+    Връща [{"part", "face", "letter", "mid" (средата на външния ръб на кофража), "u" (по страната), "n" (навън),
+    "length"}].
+    """
+    sides = []
+    for k, (lay, p) in enumerate(zip(layouts, pieces)):
+        poly, place, _corners = _plan_geometry(lay)
+        strips = _face_strips(lay, place, poly)
+        for face in _wall_faces(lay):
+            a, b, u, n = _face_line(p, positions[p["id"]], {**face, "normal": strips[face["name"]][5]}, place)
+            n = n / max(np.hypot(*n), 1e-9)
+            sides.append({"part": k, "face": face, "mid": (a + b) / 2 + n * PANEL_T / 2,
+                          "u": u / max(np.hypot(*u), 1e-9), "n": n, "length": float(np.hypot(*(b - a)))})
+    if not sides:
+        return []
+    center = np.mean([s["mid"] for s in sides], axis=0)
+    sides.sort(key=lambda s: ((135 - np.degrees(np.arctan2(s["mid"][1] - center[1], s["mid"][0] - center[0]))) % 360,
+                              s["part"]))
+    for i, s in enumerate(sides):
+        s["letter"] = _side_letter(i)
+    return sides
+
+
+def _draw_side_letters(fig, ax, sides, size=8):
+    """
+    Буквите на страните: в средата на страната, отвън, завъртени по нея (над стената, за която са); при застъпване -
+    леко по страната наляво / надясно (не повече от половината ѝ дължина).
+    """
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    placed = []
+    for s in sides:
+        # горната част на буквата - към стената (потребителят, 29.11.2026, снимка 38): стената вдясно - завъртяна
+        # надясно, вляво - наляво, под стената - изправена; над стената - пак изправена (не наобратно)
+        angle = np.degrees(np.arctan2(s["n"][0], -s["n"][1]))
+        if abs(angle) > 90.5:
+            angle = angle - 180 if angle > 0 else angle + 180
+        off = s["n"] * (size * 0.9)   # точки навън от кофража
+        txt = ax.annotate(s["letter"], xy=tuple(s["mid"]), xytext=tuple(off), textcoords='offset points',
+                          ha='center', va='center', rotation=angle, rotation_mode='anchor', fontsize=size,
+                          fontweight='bold', color='#0B3D91', zorder=6, annotation_clip=False,
+                          bbox=dict(boxstyle='round,pad=0.12', fc='white', ec='#0B3D91', lw=0.5))
+        step = max(s["length"] / 10, 3.0)
+        for k in [0] + [j * sgn for j in range(1, 6) for sgn in (1, -1)]:
+            if abs(k * step) > s["length"] / 2:
+                continue
+            txt.xy = tuple(s["mid"] + s["u"] * k * step)
+            box = txt.get_window_extent(renderer)
+            if not any(box.overlaps(other) for other in placed):
+                break
+        placed.append(txt.get_window_extent(renderer))
+
+
+def group_top_png(pieces, positions, dpi=150):
+    """Обединен елемент в прегледа на елементите (таб 1): изгледът отгоре на частите на местата им, без надписи."""
+    fig, ax = plt.subplots(figsize=(7, 5))
+    draw_floor_plan(ax, pieces, positions, labels=False)
+    buf = io.BytesIO()
+    fig.savefig(buf, format='png', dpi=dpi, bbox_inches='tight')
+    plt.close(fig)
+    return buf.getvalue()
+
+
+def group_view_pngs(pieces, positions, dpi=200, sides=None):
+    """
+    Обединен елемент в PDF-а с чертежите: изгледът отгоре (с буквите на страните, ако са дадени) и 3D изгледът на
+    частите на местата им (PNG буфери); без надписите на частите.
+    """
     bufs = []
-    for draw in (lambda ax: draw_floor_plan(ax, pieces, positions, label_size=7),
-                 lambda ax: draw_floor_3d(ax, pieces, positions, VIEW_MAIN, label_size=7)):
+    for draw in (lambda fig, ax: draw_floor_plan(ax, pieces, positions, labels=False),
+                 lambda fig, ax: draw_floor_3d(ax, pieces, positions, VIEW_MAIN, labels=False)):
         fig, ax = plt.subplots(figsize=(6, 6))
-        draw(ax)
+        draw(fig, ax)
+        if sides and len(bufs) == 0:
+            x0, x1 = ax.get_xlim()
+            y0, y1 = ax.get_ylim()
+            pad = 0.08 * max(x1 - x0, y1 - y0)   # място за буквите отвън
+            ax.set_xlim(x0 - pad, x1 + pad)
+            ax.set_ylim(y0 - pad, y1 + pad)
+            _draw_side_letters(fig, ax, sides)
         buf = io.BytesIO()
         fig.savefig(buf, format='png', dpi=dpi, bbox_inches='tight')
         plt.close(fig)
@@ -1204,8 +1305,8 @@ FLOOR_CSS = """
 .fp-piece .EX { fill: #a0d784; stroke: #3a2e36; }
 .fp-piece .IN { fill: #4a8f42; stroke: #3a2e36; }
 .fp-piece.sel .c { fill: transparent; stroke: #1565c0; stroke-width: 2px; }
-/* обединен елемент (27.11.2026) - лилав контур; избраните с Ctrl / Shift + клик за обединяване - оранжево */
-.fp-piece.grp .c { stroke: #7b1fa2; stroke-dasharray: 6 3; stroke-width: 1.5px; }
+/* обединен елемент - без лилав контур между частите (29.11.2026), само надписът; избраните с Ctrl / Shift + клик за
+   обединяване - оранжево */
 .fp-piece.multi .c { stroke: #ef6c00; stroke-width: 3px; stroke-dasharray: none; }
 .fp-label .g { fill: #7b1fa2; font-weight: bold; }
 /* докато се мести или върти - избраният елемент полупрозрачен, вижда се чертежът под панелите */
@@ -1509,9 +1610,12 @@ function place(root, id) {
   const t = svg.querySelector(`.fp-label[data-id="${CSS.escape(id)}"]`);
   if (g) g.setAttribute("transform", pieceTransform(p, pos));
   if (t) {
-    t.setAttribute("x", pos.x); t.setAttribute("y", -pos.y);
-    t.querySelectorAll("tspan").forEach((s) => s.setAttribute("x", pos.x));
+    const [lx, ly] = labelPoint(S, id);
+    t.style.display = p.group && members(S, id)[0] !== id ? "none" : "";
+    t.setAttribute("x", lx); t.setAttribute("y", -ly);
+    t.querySelectorAll("tspan").forEach((s) => s.setAttribute("x", lx));
   }
+  if (p.group && members(S, id)[0] !== id) place(root, members(S, id)[0]);   // надписът на групата - в средата ѝ
   if (id === S.sel) {
     const [hx, hy] = handlePoint(S, id);
     const line = svg.querySelector(".fp-handle-line"), h = svg.querySelector(".fp-handle");
@@ -1535,21 +1639,31 @@ function labelSize(root, S) {
   return LABEL_PX * Math.max(S.view.w / cw, S.view.h / ch);
 }
 
-function setLabel(t, p, fs, x) {
+// обединен елемент (потребителят, 29.11.2026): един надпис „🔗 Обединен елемент Е1“ в средата на частите му (на
+// първата част), надписите на частите - скрити
+function labelPoint(S, id) {
+  const ids = S.byId[id] && S.byId[id].group ? members(S, id) : [id];
+  const pts = ids.map((m) => S.pos[m]).filter(Boolean);
+  if (!pts.length) return [0, 0];
+  return [pts.reduce((a, q) => a + q.x, 0) / pts.length, pts.reduce((a, q) => a + q.y, 0) / pts.length];
+}
+
+function setLabel(t, p, fs, x, S) {
   const parts = p.label.split(" "), kind = parts.shift(), name = parts.join(" ");
   t.replaceChildren();
-  if (p.group) {   // обединен елемент - името му над частта
-    const g = el("tspan", { x, dy: name ? "-1.5em" : "-0.5em", class: "g", "font-size": fs * 0.8 });
-    g.textContent = "🔗 " + p.group;
+  if (p.group) {
+    const g = el("tspan", { x, dy: "0", class: "g" });
+    g.textContent = (S.data.texts.group || "🔗 {name}").replace("{name}", p.group);
     t.append(g);
+    return;
   }
   if (!name) {
-    const n = el("tspan", { x, dy: p.group ? "1.05em" : "0" });
+    const n = el("tspan", { x, dy: "0" });
     n.textContent = p.label;
     t.append(n);
     return;
   }
-  const a = el("tspan", { x, dy: p.group ? "1.05em" : "-0.5em", class: "k", "font-size": fs * 0.8 });
+  const a = el("tspan", { x, dy: "-0.5em", class: "k", "font-size": fs * 0.8 });
   a.textContent = kind;
   const b = el("tspan", { x, dy: "1.05em" });
   b.textContent = name;
@@ -1560,11 +1674,12 @@ function labelState(root) {
   const S = root.__s, svg = root.querySelector("svg");
   root.classList.toggle("busy", !!((S.drag && S.drag.moved) || (S.turn && S.turn.moved)));
   svg.querySelectorAll(".fp-label").forEach((t) => {
-    const p = S.byId[t.dataset.id], on = t.dataset.id === S.sel, fs = on ? S.fs * 1.25 : S.fs;
+    const p = S.byId[t.dataset.id];
     if (!p) return;
+    const on = !!S.sel && S.byId[S.sel] !== undefined && members(S, S.sel).includes(p.id), fs = on ? S.fs * 1.25 : S.fs;
     t.classList.toggle("on", on);
     t.setAttribute("font-size", fs);
-    setLabel(t, p, fs, S.pos[p.id] ? S.pos[p.id].x : 0);
+    setLabel(t, p, fs, labelPoint(S, p.id)[0], S);
     if (on) t.parentNode.appendChild(t);
   });
 }
