@@ -1150,18 +1150,24 @@ def generate_3d_axonometry_buf(layout, name="Елемент"):
 # ==========================================
 # 6. ГЕНЕРИРАНЕ НА ЦЕЛИЯ ДОКУМЕНТ
 # ==========================================
-def _group_head_page(story, head, title_style, subtitle_style, section_style, cell_style, cell_bold_style, corrected):
+def _merged_element_pages(story, head, parts, title_style, subtitle_style, section_style, cell_style, cell_bold_style,
+                          corrected):
     """
-    Обединен елемент (потребителят, 27.11.2026): страница преди частите му - името, частите, изгледът отгоре и 3D
-    изгледът на частите на местата им от 3D плана и сметката на целия елемент (сборът от частите).
+    Обединен елемент (потребителят, 29.11.2026): един елемент вместо частите му - изглед отгоре и 3D изглед на целия
+    елемент (частите на местата им от 3D плана), изгледите отпред на всички страни и общата сметка. Всяка страна -
+    своя буква A, B, C ... (само в този PDF; краищата - без букви). parts - елементите на частите (разположенията).
     """
-    from floor_plan import group_view_pngs   # floor_plan внася този модул
+    from floor_plan import group_side_letters, group_view_pngs   # floor_plan внася този модул
+    layouts = [part["layout"] for part in parts]
+    sides = group_side_letters(layouts, head["pieces"], head["positions"])
+    heights = list(dict.fromkeys(dt_num(panel_height_cm(lay)) for lay in layouts))
     story.append(Paragraph(f"<b>{dt('Чертеж и Спецификация: {name}', name=head['name'])}</b>", title_style))
-    story.append(Paragraph(f"{dt('Тип:')} {dt('Обединен елемент')} | {' + '.join(head['parts'])} | {dt('Брой:')} 1",
-                           subtitle_style))
+    story.append(Paragraph(f"{dt('Тип:')} {dt('Обединен елемент')} | "
+                           + "; ".join(f"{label} ({_dims_label(lay)})" for label, lay in zip(head["parts"], layouts))
+                           + f" | {dt('Височина:')} {' / '.join(heights)} cm | {dt('Брой:')} 1", subtitle_style))
     story.append(Spacer(1, 4))
     imgs = []
-    for buf, box in zip(group_view_pngs(head["pieces"], head["positions"]), (260, 285)):
+    for buf, box in zip(group_view_pngs(head["pieces"], head["positions"], sides=sides), (260, 285)):
         w, h = ImageReader(buf).getSize()
         buf.seek(0)
         k = min(box / w, 330 / h)
@@ -1172,7 +1178,21 @@ def _group_head_page(story, head, title_style, subtitle_style, section_style, ce
                                ('ALIGN', (0, 1), (-1, 1), 'CENTER'),
                                ('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 0)]))
     story.append(views)
-    story.append(Spacer(1, 8))
+    story.append(Spacer(1, 6))
+
+    # изгледите отпред - страните с новите букви, по 2 на ред (двойка - само от части с еднаква височина)
+    faces = [(layouts[s["part"]], {**s["face"], "name": s["letter"]}) for s in sides]
+    rows, i = [], 0
+    while i < len(faces):
+        lay, face = faces[i]
+        pair = [face]
+        if i + 1 < len(faces) and (faces[i + 1][0]["height_levels"], faces[i + 1][0]["height_cm"]) ==                 (lay["height_levels"], lay["height_cm"]):
+            pair.append(faces[i + 1][1])
+        rows.append(_front_view_buf(lay, pair, title=(i == 0)))
+        i += len(pair)
+    _front_rows(story, rows)
+    story.append(Spacer(1, 6))
+
     story.append(Paragraph(f"<b>{dt('Необходим артикул за елемента')}</b>",
                            ParagraphStyle('GroupHeading', parent=title_style, fontSize=10, leading=12)))
     story.append(Spacer(1, 2))
@@ -1187,7 +1207,25 @@ def _group_head_page(story, head, title_style, subtitle_style, section_style, ce
                                ('BOTTOMPADDING', (0, 0), (-1, -1), 3), ('TOPPADDING', (0, 0), (-1, -1), 3),
                                ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#CCCCCC'))]))
     story.append(table)
-    story.append(PageBreak())
+
+
+def _front_rows(story, front_bufs):
+    """Изгледът отпред по редове: всеки ред отива там, където има място (еднакъв мащаб за всички редове)."""
+    pt_per_px = 420.0 / (FRONT_FIG_W_IN * DPI_RESOLUTION)
+    for row_buf in front_bufs:
+        row_w, row_h = ImageReader(row_buf).getSize()
+        row_buf.seek(0)
+        img_w, img_h = row_w * pt_per_px, row_h * pt_per_px
+        if img_h > 680:
+            img_w, img_h = img_w * 680 / img_h, 680
+        row_table = Table([[RLImage(row_buf, width=img_w, height=img_h)]], colWidths=[480])
+        row_table.setStyle(TableStyle([
+            ('ALIGN', (0,0), (-1,-1), 'CENTER'),
+            ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
+            ('BOTTOMPADDING', (0,0), (-1,-1), 2),
+            ('TOPPADDING', (0,0), (-1,-1), 2),
+        ]))
+        story.append(row_table)
 
 
 def generate_pdf_drawings(pdf_elements, bom_summary, proj_info, corrected=()):
@@ -1271,10 +1309,20 @@ def generate_pdf_drawings(pdf_elements, bom_summary, proj_info, corrected=()):
     story.append(PageBreak())
 
     # --- ИНДИВИДУАЛНИ ЧЕРТЕЖИ И СПЕЦИФИКАЦИИ ---
+    skip = 0
     for idx, elem in enumerate(pdf_elements):
-        if elem.get('group_head'):
-            _group_head_page(story, elem['group_head'], title_style, subtitle_style, section_style, cell_style,
-                             cell_bold_style, corrected)
+        if skip:   # частите на обединен елемент - вече са в него
+            skip -= 1
+            continue
+        head = elem.get('group_head')
+        if head:   # обединен елемент - един, вместо частите си (29.11.2026)
+            size = head.get('size', 1)
+            _merged_element_pages(story, head, pdf_elements[idx:idx + size], title_style, subtitle_style,
+                                  section_style, cell_style, cell_bold_style, corrected)
+            skip = size - 1
+            if idx + size < len(pdf_elements):
+                story.append(PageBreak())
+            continue
         w_type = str(elem.get('wall_type') or 'Стена')
         e_name = str(elem.get('name', dt('Елемент {i}', i=idx + 1)))
         layout = elem['layout']
@@ -1324,21 +1372,7 @@ def generate_pdf_drawings(pdf_elements, bom_summary, proj_info, corrected=()):
 
         # Изглед отпред по редове (по 2 страни): всеки ред отива там, където има място,
         # без празно пространство, когато целият изглед не се събира на страницата
-        pt_per_px = 420.0 / (FRONT_FIG_W_IN * DPI_RESOLUTION)  # еднакъв мащаб за всички редове
-        for row_buf in front_bufs:
-            row_w, row_h = ImageReader(row_buf).getSize()
-            row_buf.seek(0)
-            img_w, img_h = row_w * pt_per_px, row_h * pt_per_px
-            if img_h > 680:
-                img_w, img_h = img_w * 680 / img_h, 680
-            row_table = Table([[RLImage(row_buf, width=img_w, height=img_h)]], colWidths=[480])
-            row_table.setStyle(TableStyle([
-                ('ALIGN', (0,0), (-1,-1), 'CENTER'),
-                ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
-                ('BOTTOMPADDING', (0,0), (-1,-1), 2),
-                ('TOPPADDING', (0,0), (-1,-1), 2),
-            ]))
-            story.append(row_table)
+        _front_rows(story, front_bufs)
         story.append(Spacer(1, 6))
 
         story.append(Paragraph(f"<b>{dt('Необходим артикул за елемента')}</b>", ParagraphStyle('SubHeading', parent=title_style, fontSize=10, leading=12)))
