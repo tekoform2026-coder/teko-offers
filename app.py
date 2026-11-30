@@ -15,7 +15,8 @@ from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls
 from gemini_agent2 import analyze_blueprint
-from drawing_generator import generate_pdf_drawings, generate_top_view_buf, generate_front_view_buf
+from drawing_generator import (generate_pdf_drawings, generate_top_view_buf, generate_front_view_buf,
+                               group_front_bufs)
 from excel_export import (KSS_ITEMS, generate_excel, stock_to_excel, stock_from_excel,
                           prices_from_excel)
 import projects_store
@@ -29,7 +30,7 @@ from i18n import t, t_item, init_language, language_switch, lang as ui_lang, MAN
 from doc_lang import DOC_FLAGS, DOC_LANGUAGES, document_language, dt, dt_num
 from floor_plan import (ROW_WIDTH_CM, apply_floor_edit, apply_floor_group, close_gaps, default_positions,
                         drawing_places, floor_component, gemini_outlines, generate_floor_pdf, group_layouts, group_of,
-                        group_top_png,
+                        GROUP_WORD, group_detail_png, group_side_letters, group_title,
                         keep_concrete, pdf_shapes, piece_boxes, piece_plan, touching_ends)
 
 init_language()
@@ -300,6 +301,18 @@ DATA_COLUMNS = TABLE_COLUMNS + ["thickness_cm", "drawing", "group_pos"]
 # заглавие „Чертеж N: име на файла“; drawing е името на чертежа, празно - без чертеж (ръчно, стари проекти).
 # Сметките (табове 3-6) са за всички чертежи заедно.
 TABLE_EDITOR_KEY = "elements_form_editor"
+
+def group_label(name):
+    """„Обединен елемент Е1“ (или цялото име - „Асансьорна шахта“) - на езика на документа."""
+    return group_title(name)
+
+def group_key(name):
+    """За сравнение на имената: „Е1“ и „Обединен елемент Е1“ са едно и също."""
+    return group_title(name, GROUP_WORD).lower()
+
+def group_ui(name):
+    """Името на обединения елемент на екрана (на езика на интерфейса)."""
+    return group_title(name, t(GROUP_WORD))
 
 def drawing_name(value):
     return "" if value is None or (not isinstance(value, str) and pd.isna(value)) else str(value).strip()
@@ -588,8 +601,8 @@ def update_group_plan(df_calc):
         try:
             layouts = group_layouts([(layout, pos) for _key, layout, pos in parts])
         except Exception as exc:   # за проверка - частите остават по алгоритъма
-            st.warning(t("⚠️ Обединен елемент {name}: общото редене не стана ({err}) - частите са редени поотделно.",
-                         name=group, err=exc))
+            st.warning(t("⚠️ {name}: общото редене не стана ({err}) - частите са редени поотделно.",
+                         name=group_ui(group), err=exc))
             continue
         plan.update({key: lay for (key, _l, _p), lay in zip(parts, layouts)})
     st.session_state["group_plan"] = plan
@@ -1136,11 +1149,67 @@ def render_element_preview(idx, row):
         if st.checkbox(t("Покажи изгледа отпред"), key=f"preview_front_{idx}"):
             st.image(preview_front_png(row_items, plan_sig), caption=t("Изглед отпред"), width=900)
 
+def group_geometry(rows):
+    """
+    Частите на обединен елемент (редовете му): разположенията (общото редене), елементите в плана, местата им от
+    3D плана и страните с буквите (A / A1 ...).
+    """
+    df = pd.DataFrame(rows).reset_index(drop=True)
+    pieces = floor_pieces(df)
+    layouts = [element_layout(str(df.iloc[p["row"]].get("type", "wall")), df.iloc[p["row"]]) for p in pieces]
+    positions = default_positions(pieces, {p["id"]: p["group_pos"] for p in pieces if p["group_pos"]})
+    return layouts, pieces, positions, group_side_letters(layouts, pieces, positions)
+
 @st.cache_data(show_spinner=False, max_entries=100)
 def preview_group_png(rows_items, plan_sig=""):
-    """Изгледът отгоре (PNG) на обединен елемент - частите на местата им от 3D плана."""
-    pieces = floor_pieces(pd.DataFrame([dict(items) for items in rows_items]).reset_index(drop=True))
-    return group_top_png(pieces, default_positions(pieces, {p["id"]: p["group_pos"] for p in pieces if p["group_pos"]}))
+    """
+    Изгледът отгоре (PNG) на обединен елемент - частите на местата им от 3D плана, подробно като при другите
+    елементи (панели, ъгли, ригели) и с буквите на страните; без вертикализаторите (потребителят, 30.11.2026).
+    """
+    layouts, pieces, positions, sides = group_geometry([dict(items) for items in rows_items])
+    return group_detail_png(layouts, pieces, positions, sides)
+
+@st.cache_data(show_spinner=False, max_entries=100)
+def preview_group_front_pngs(rows_items, plan_sig=""):
+    """Изгледите отпред (PNG) на обединен елемент - страните с буквите на целия елемент."""
+    layouts, _pieces, _positions, sides = group_geometry([dict(items) for items in rows_items])
+    return [buf.getvalue() for buf in group_front_bufs(layouts, sides)]
+
+def face_field(elem_type, face):
+    """Коя колона на таблицата сменя дължината на страната (face - името ѝ в частта: „A“, „A1 ляво“, „B1 (2)“)."""
+    letter = face[:1]
+    if elem_type == "column":
+        return "Стена A (см)" if letter == "A" else "Дебелина стена A (см)"
+    if elem_type == "shaft":
+        return "Стена A (см)" if letter in "AC" else "Стена B (см)"
+    if elem_type == "t_wall" and face.startswith("A1 ляво"):
+        return "Стена C (см)"
+    if elem_type == "t_wall" and face.startswith("A1 дясно"):
+        return "Стена A (см)"
+    return {"A": "Стена A (см)", "B": "Стена B (см)", "C": "Стена C (см)"}.get(letter, "")
+
+def ui_face(name):
+    """„A1 ляво“ на езика на екрана."""
+    return " ".join(t(w) if w in ("ляво", "дясно", "среда") else w for w in str(name).split())
+
+def group_sides_table(rows):
+    """
+    Страните на обединения елемент - за справка в таблицата (потребителят, 30.11.2026): буквата (както в PDF-а и
+    прегледа), дължината на кофража, частта и колоната, с която се сменя. Обща страна (две части по една линия) -
+    и двете части.
+    """
+    layouts, pieces, positions, sides = group_geometry(rows)
+    data = []
+    for s in sides:
+        k, face = s["part"], s["face"]["name"]
+        names = [pieces[j]["label"] for j in s["parts"] if j < len(pieces)]
+        field = face_field(layouts[k]["type"], face)
+        data.append({t("Страна"): ui_face(s["letter"]),
+                     t("Дължина на кофража (см)"): ui_num(round(s["length"], 1)),
+                     t("Част"): " + ".join(names) + (" " + t("(обща страна)") if len(names) > 1 else ""),
+                     t("Сменя се с"): f"{pieces[k]['label']}: {t('страна')} {ui_face(face)} → {t(field)}"
+                                      if field else ""})
+    return pd.DataFrame(data)
 
 def render_group_preview(group, rows):
     """
@@ -1151,7 +1220,7 @@ def render_group_preview(group, rows):
     labels = [format_element_label(elem_type, row.get("name", "")) for _idx, row, elem_type in parts]
     dims = "; ".join(f"{label} ({t_item(element_dims_and_area(elem_type, row)[0])})"
                      for label, (_idx, row, elem_type) in zip(labels, parts))
-    with st.expander(f"{t('🔗 Обединен елемент {name}', name=group)} — {dims}, 1 {t('бр.')}"):
+    with st.expander(f"🔗 {group_ui(group)} — {dims}, 1 {t('бр.')}"):
         for _idx, row, _type in parts:
             for w in check_element_dimensions(row):
                 st.warning(w)
@@ -1167,11 +1236,13 @@ def render_group_preview(group, rows):
             return
         st.markdown(t("Количества ({n} бр.): ", n=1)
                     + " ".join(f":gray-badge[{qty} {t(word)}]" for word, qty in totals.items()))
-        st.image(top_png, caption=t("Изглед отгоре"), width=700)
+        st.image(top_png, caption=t("Изглед отгоре"), width=900)
         if st.checkbox(t("Покажи изгледа отпред"), key=f"preview_front_group_{group}_{parts[0][0]}"):
-            for label, (_idx, row, elem_type) in zip(labels, parts):
-                st.image(preview_front_png(tuple(row.items()), stock_plan_signature(elem_type, row)),
-                         caption=f"{label} - {t('Изглед отпред')}", width=900)
+            # страните с буквите на целия елемент - както в PDF-а и изгледа отгоре (30.11.2026)
+            for png in preview_group_front_pngs(tuple(tuple(row.items()) for _idx, row, _type in parts),
+                                                repr(st.session_state.get("group_plan_signature"))):
+                st.image(png, width=900)
+            st.caption(t("Изглед отпред"))
 
 def format_element_label(elem_type, name):
     name_str = str(name).strip() if name else ""
@@ -1648,10 +1719,10 @@ col_back.button(t("← Проекти"), on_click=close_project, use_container_w
 
 load_stock_once()  # преди табовете - предупрежденията за наличността са и в табове 1 и 3
 # номерата - по реда на табовете (26.11.2026); 3D планът - в таб 1 на мястото на таблица 1, таблица 1 - в таб 2
-# „Таблица 1“ (потребителят, 29.11.2026)
+# (потребителят, 29.11.2026), „Таблица с кофражни елементи“ (30.11.2026)
 tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([t(label) for label in (
     "📐 Чертеж и Редактиране",
-    "✏️ Таблица 1",
+    "✏️ Таблица с кофражни елементи",
     "🧱 Кофражни Елементи и Панели TEKO",
     "📄 PDF Чертежи",
     "📄 Оферта",
@@ -1748,6 +1819,36 @@ def render_drawing_notes():
                                    name=name, n=len(sources))):
                     st.markdown("\n".join(f"- {s}" for s in sources))
 
+def render_uploaded_drawings():
+    """
+    „Качен чертеж“ (потребителят, 30.11.2026) - под „Качване на чертеж и AI разчитане“, по един ред на чертеж: името
+    на файла, размерът, кога е качен и къде е (в Google Drive с проекта или само докато страницата е отворена).
+    """
+    project = st.session_state["projects"].get(st.session_state.get("current_project")) or {}
+    saved = project.get("drawings") or {}
+    session_files = st.session_state.get("drawing_files", {})
+    names = [name for name, _part in drawing_groups(st.session_state["edited_df"]) if name]
+    names += [name for name in saved if name not in names]
+    lines = []
+    for i, name in enumerate(names, 1):
+        info, file = saved.get(name), session_files.get(drawing_file_key(name))
+        if info:
+            size, file_name = info.get("size") or 0, info.get("file_name") or name
+            where = t("☁️ в Google Drive с проекта")
+            when = info["uploaded"].strftime("%d.%m.%Y %H:%M") if info.get("uploaded") else ""
+        elif file:
+            size, file_name, when = len(file["data"]), file["name"], ""
+            where = t("⚠️ само докато страницата е отворена (не е запазен с проекта)")
+        else:
+            continue
+        parts = [f"**{file_name}**", t("Чертеж {i}: {name}", i=i, name=name) if name != file_name
+                 else t("Чертеж {i}", i=i), f"{ui_num(round(size / 1024 / 1024, 1))} MB"]
+        if when:
+            parts.append(t("качен {date}", date=when))
+        lines.append("📎 " + " · ".join(parts) + " · " + where)
+    if lines:
+        st.markdown("**" + t("Качен чертеж") + ":**  \n" + "  \n".join(lines))
+
 def render_drawing_manager(groups):
     """Чертежите в проекта: преименуване и изтриване (с потвърждение). Незаписаните промени в таблиците се губят."""
     with st.expander(t("📄 Чертежи в проекта ({n}) - преименуване и изтриване", n=len(groups))):
@@ -1816,6 +1917,7 @@ with tab1:
 
     if input_mode == "🤖 Автоматично разчитане от чертежи":
         st.subheader(t("Качване на чертеж и AI разчитане"))
+        uploaded_box = st.container()   # „Качен чертеж“ - попълва се след разчитането (и новия чертеж)
         uploaded_file = st.file_uploader(t("Изберете чертеж (PDF, PNG, JPG):"), type=["pdf", "png", "jpg", "jpeg"],
                                          key="blueprint_upload")
 
@@ -1956,6 +2058,8 @@ with tab1:
                                     store_drawing_file(drawing, keep_drawing_file(drawing, uploaded_file))
                                 except Exception as e:
                                     st.error(t("Грешка при анализа: {error}", error=e))
+        with uploaded_box:
+            render_uploaded_drawings()
     else:
         st.subheader(t("⌨️ Ръчно въвеждане и управление в таблицата"))
         st.markdown(t(MANUAL_HELP_BG))
@@ -1965,7 +2069,7 @@ with tab1:
     preview_box = st.container()   # прегледът на елементите - под 3D плана
 
 with tab2:
-    st.header(t("2. Таблица 1"))
+    st.header(t("2. Таблица с кофражни елементи"))
     st.subheader(t("📏 Стандартна височина на етажа"))
     std_choice = st.radio(
         t("Стандартна височина за всички елементи:"),
@@ -2001,7 +2105,7 @@ with tab2:
                        "елементът се пренарежда по височина (напр. 300 = 120 + 120 + 60). Най-големите елементи "
                        "вземат от склада първи. Отметката се пази в проекта."))
     render_drawing_notes()   # забележките на AI - точно над таблица 1
-    st.subheader(t("✏️ Таблица с вертикални кофражни елементи"))
+    st.subheader(t("✏️ Таблица с кофражни елементи"))
     
     st.markdown("""
         <style>
@@ -2017,6 +2121,7 @@ with tab2:
     named = any(name for name, _part in groups)
     if named:
         render_drawing_manager(groups)
+    side_tables = []   # (контейнер, частите) - страните на обединените елементи
     with st.form("manual_elements_form"):
         edited_groups, merged = [], []
         for i, (dname, part) in enumerate(groups):
@@ -2048,15 +2153,32 @@ with tab2:
             st.caption(t("Частите на всеки обединен елемент - за промяна на дължините и дебелините. Изтрито име в "
                          "„🔗 Обединен елемент“ - частта става отделен елемент. Местата на частите - в 3D плана "
                          "(таб 1)."))
+            all_groups = {group_key(g) for _i, _d, g, _p in merged}
             for j, (i, dname, gname, gpart) in enumerate(merged):
-                title = t("🔗 Обединен елемент {name} - {n} части", name=gname, n=len(gpart))
+                title = t("🔗 {name} - {n} части", name=group_ui(gname), n=len(gpart))
                 if named:
                     title += " | " + (t("Чертеж {i}: {name}", i=i + 1, name=dname) if dname
                                       else t("Без чертеж (въведени ръчно)"))
                 with st.expander(title):
+                    # името - цялото (потребителят, 30.11.2026), напр. „Асансьорна шахта“; важи за всички части
+                    new_gname = (st.text_input(t("Име на обединения елемент"), value=group_title(gname, GROUP_WORD),
+                                               key=f"group_name_{j}_{gname}",
+                                               help=t("Цялото име се сменя - напр. „Асансьорна шахта“ вместо "
+                                                      "„Обединен елемент Е1“. Важи след „💾 Запази и Изчисли“."))
+                                 or "").strip()
                     edited = st.data_editor(gpart, num_rows="delete", column_config=element_column_config(),
                                             column_order=TABLE_COLUMNS, hide_index=True, use_container_width=True,
                                             key=f"{TABLE_EDITOR_KEY}_g{j}")
+                    # страните A, A1, B ... - както в PDF-а и прегледа; чертаят се в края на файла
+                    # (render_side_tables - ползва floor_pieces и общото редене)
+                    side_tables.append((st.container(), gpart))
+                if new_gname and group_key(new_gname) != group_key(gname):
+                    if group_key(new_gname) in all_groups - {group_key(gname)}:
+                        st.warning(t("Името „{name}“ вече е заето - обединеният елемент остава „{old}“.",
+                                     name=new_gname, old=group_ui(gname)))
+                    else:
+                        group_col = edited["group"].astype(object)
+                        edited = edited.assign(group=group_col.where(group_col != gname, new_gname))
                 edited_groups[i][1].append(edited)
         # редовете - пак в реда на таблицата (индексът е от записаните данни)
         edited_groups = [(dname, pd.concat(parts).sort_index(kind="stable")) for dname, parts in edited_groups]
@@ -2330,7 +2452,7 @@ def render_specification_tab(df_calc):
 
             panels_str = ", ".join([f"{t_item(k)} ({v} {t('бр.')})" for k, v in unit["panels"].items()])
             detailed_rows.append({
-                t("Елемент"): t("🔗 Обединен елемент {name}", name=group) if group else unit["labels"][0],
+                t("Елемент"): "🔗 " + group_ui(group) if group else unit["labels"][0],
                 t("Размери"): ("; ".join(f"{lb}: {d}" for lb, d in zip(unit["labels"], unit["dims"])) if group
                                else unit["dims"][0]),
                 t("Брой"): 1 if group else unit["count"],
@@ -2607,9 +2729,6 @@ def floor_pieces(df_part):
     return pieces
 
 
-def group_label(name):
-    """„Обединен елемент Е1“ - на езика на документа."""
-    return f"{dt('Обединен елемент')} {name}".strip()
 
 
 # Промени от плана (потребителят, 24.11.2026, вариант А): нов елемент, промяна на име и размери, копирай / постави,
@@ -2850,7 +2969,7 @@ def floor_delete_dialog(store, pieces, drawing, fkey, row_width_cm, pid=None):
     p = next((q for q in pieces if q["id"] == pid), None)
     if p is None:
         close_floor_dialog(store)
-    st.write(t("Да се изтрие ли „{name}“? Бройката в таблица 1 намалява с 1 (при 1 бр. редът се маха).",
+    st.write(t("Да се изтрие ли „{name}“? Бройката в таблицата с кофражни елементи намалява с 1 (при 1 бр. редът се маха).",
                name=p["label"]))
     col_yes, col_no = st.columns(2)
     if col_yes.button(t("🗑 Да, изтрий"), type="primary", key=f"floor_{fkey}_del_yes", use_container_width=True):
@@ -2877,14 +2996,17 @@ def floor_merge_dialog(store, pieces, drawing, fkey, row_width_cm, pid=None):
     parts = [by_id[i] for i in ids]
     df = st.session_state["edited_df"].reset_index(drop=True)
     existing = {group_of(row) for _, row in df.iterrows()} - {""}
-    default = old[0] if old else next(f"Е{n}" for n in range(1, 1000) if f"Е{n}" not in existing)
+    # цялото име се сменя (потребителят, 30.11.2026) - и „Обединен елемент“, напр. „Асансьорна шахта“
+    taken = {group_key(g) for g in existing} - {group_key(g) for g in old}
+    default = (group_title(old[0], GROUP_WORD) if old else
+               next(f"{GROUP_WORD} Е{n}" for n in range(1, 1000) if group_key(f"Е{n}") not in taken))
     touching = touching_ends(parts, store["positions"])
     st.markdown(t("**Части ({n}):** {names}", n=len(parts), names=", ".join(p["label"] for p in parts)))
     with st.form(f"floor_{fkey}_merge_form", border=False):
         name = st.text_input(t("Име на обединения елемент"), value=default, key=f"floor_{fkey}_merge_name")
-        st.caption(t("В сметките, PDF, Excel и офертата излиза като „Обединен елемент {name}“. Допрените части се "
-                     "доближават до бетона, страните по една линия се редят като една, край в страната на друга част "
-                     "- 2 x IN.", name=name or default))
+        st.caption(t("В сметките, PDF, Excel и офертата излиза като „{name}“ (името може да се смени цялото, напр. "
+                     "„Асансьорна шахта“). Допрените части се доближават до бетона, страните по една линия се редят "
+                     "като една, край в страната на друга част - 2 x IN.", name=group_ui(name or default)))
         opens = []
         if touching:
             st.markdown(t("**Краища, които опират в друга част** - отварят се (без чело и 2 x EX):"))
@@ -2902,7 +3024,9 @@ def floor_merge_dialog(store, pieces, drawing, fkey, row_width_cm, pid=None):
         ok = col_ok.form_submit_button(t("🔗 Обедини"), type="primary", use_container_width=True)
         cancel = col_no.form_submit_button(t("Отказ"), use_container_width=True)
     name = (name or "").strip()
-    if ok and (not name or (name in existing and name not in old)):
+    if old and group_key(name) == group_key(old[0]):
+        name = old[0]   # същото име - без промяна
+    if ok and (not name or group_key(name) in taken):
         st.error(t("Напишете име, което го няма в проекта."))
     elif ok:
         changes = {(p["row"], p["k"]): {"group": name} for p in parts}
@@ -2929,6 +3053,38 @@ def floor_merge_dialog(store, pieces, drawing, fkey, row_width_cm, pid=None):
             for p in pieces:
                 if p["group"] == g and (p["row"], p["k"]) not in changes:
                     changes[(p["row"], p["k"])] = {"group": name}
+        floor_apply(store, pieces, drawing, {"a": "group"}, row_width_cm=row_width_cm,
+                    edit=apply_floor_group(df, changes, element_signature))
+    if cancel:
+        close_floor_dialog(store)
+
+
+def floor_rename_dialog(store, pieces, drawing, fkey, row_width_cm, pid=None):
+    """
+    Ново име на обединения елемент (потребителят, 30.11.2026): цялото име, и „Обединен елемент“ - напр.
+    „Асансьорна шахта“; сменя се във всички части (колоната „🔗 Обединен елемент“ в таблицата).
+    """
+    group = store["dialog"].get("group")
+    members = [p for p in pieces if p["group"] == group]
+    if not group or not members:
+        close_floor_dialog(store)
+    df = st.session_state["edited_df"].reset_index(drop=True)
+    taken = {group_key(group_of(row)) for _, row in df.iterrows()} - {group_key(""), group_key(group)}
+    with st.form(f"floor_{fkey}_rename_form", border=False):
+        name = st.text_input(t("Име на обединения елемент"), value=group_title(group, GROUP_WORD),
+                             key=f"floor_{fkey}_rename_name")
+        st.caption(t("Цялото име се сменя - напр. „Асансьорна шахта“ вместо „Обединен елемент Е1“. Излиза така в "
+                     "сметките, PDF, Excel и офертата."))
+        col_ok, col_no = st.columns(2)
+        ok = col_ok.form_submit_button(t("💾 Запази"), type="primary", use_container_width=True)
+        cancel = col_no.form_submit_button(t("Отказ"), use_container_width=True)
+    name = (name or "").strip()
+    if ok and (not name or group_key(name) in taken):
+        st.error(t("Напишете име, което го няма в проекта."))
+    elif ok and group_key(name) == group_key(group):
+        close_floor_dialog(store)
+    elif ok:
+        changes = {(p["row"], p["k"]): {"group": name} for p in members}
         floor_apply(store, pieces, drawing, {"a": "group"}, row_width_cm=row_width_cm,
                     edit=apply_floor_group(df, changes, element_signature))
     if cancel:
@@ -2992,10 +3148,30 @@ def show_floor_dialog(store, pieces, drawing, fkey, row_width_cm):
     title, body, width = {"add": (t("➕ Нов елемент"), floor_add_dialog, "large"),
                           "edit": (t("✏️ Размери на елемента"), floor_edit_dialog, "large"),
                           "merge": (t("🔗 Обединяване на елементи"), floor_merge_dialog, "large"),
+                          "rename": (t("✏️ Име на обединения елемент"), floor_rename_dialog, "small"),
                           "delete": (t("🗑 Изтриване"), floor_delete_dialog, "small")}[kind]
     st.dialog(title, width=width, on_dismiss=lambda: store.pop("dialog", None))(body)(
         store, pieces, drawing, fkey, row_width_cm, pid)
 
+
+def render_side_tables(side_tables):
+    """
+    Страните на обединените елементи в таблицата (потребителят, 30.11.2026): A, A1, B ... - както в PDF-а и
+    прегледа, за справка коя дължина коя колона сменя.
+    """
+    std = st.session_state.get("std_height_cm", DEFAULT_HEIGHT_CM)
+    for box, gpart in side_tables:
+        with box:
+            try:
+                sides_df = group_sides_table(fill_default_height(gpart.astype(object), std))
+            except Exception as exc:  # noqa: BLE001 - само справка
+                st.caption(t("Страните не могат да се покажат - проверете размерите ({error}).", error=exc))
+                continue
+            if len(sides_df):
+                st.markdown("**" + t("Страни (както в PDF-а и прегледа)") + "**")
+                st.dataframe(sides_df, hide_index=True, use_container_width=True)
+                st.caption(t("Дължините се сменят в таблицата на частите отгоре. Обща страна (две части по една "
+                             "линия) - от дължините на двете части."))
 
 def render_floor_edit(store, pieces, drawing, fkey, result, row_width_cm, side):
     """
@@ -3040,14 +3216,17 @@ def render_floor_edit(store, pieces, drawing, fkey, result, row_width_cm, side):
                             "обединен елемент с ново име в сметките, PDF, Excel и офертата.")):
             store["dialog"] = {"kind": "merge", "ids": multi}
         if sel_piece and sel_piece["group"]:
+            if st.button(t("✏️ Име"), key=f"floor_rename_{fkey}", use_container_width=True,
+                         help=t("Ново име на обединения елемент - цялото, напр. „Асансьорна шахта“.")):
+                store["dialog"] = {"kind": "rename", "group": sel_piece["group"]}
             if st.button(t("✂️ Раздели"), key=f"floor_split_{fkey}", use_container_width=True,
                          help=t("Частите на „{name}“ стават отделни елементи (отворените краища остават отворени - "
-                                "сложете отметките в таблица 1, ако трябва).", name=sel_piece["group"])):
+                                "сложете отметките в таблицата с кофражни елементи, ако трябва).", name=group_ui(sel_piece["group"]))):
                 floor_ungroup(store, pieces, drawing, sel_piece["group"], row_width_cm)
         st.caption(t("Избран: {name}", name=sel_piece["label"]) if sel_piece
                    else t("Кликнете елемент в плана, за да го изберете."))
         if sel_piece and sel_piece["group"]:
-            st.caption(t("🔗 Част от „{name}“.", name=group_label(sel_piece["group"])))
+            st.caption(t("🔗 Част от „{name}“.", name=group_ui(sel_piece["group"])))
         st.caption(t("Ctrl + клик - избор на няколко елемента за „🔗 Обедини“."))
     if store.get("dialog"):
         show_floor_dialog(store, pieces, drawing, fkey, row_width_cm)
@@ -3057,11 +3236,11 @@ def render_floor_edit(store, pieces, drawing, fkey, result, row_width_cm, side):
 def render_floor_tab(df_calc, current):
     st.subheader(t("🏗️ 3D план"))
     if st.session_state.pop("floor_saved", False):
-        st.success(t("✅ Таблица 1 е обновена и проектът е записан."))
+        st.success(t("✅ Таблицата с кофражни елементи е обновена и проектът е записан."))
     df_calc = df_calc.reset_index(drop=True)   # редовете по позиция - както в таблица 1 (промените от плана)
     groups = [(name, part) for name, part in drawing_groups(df_calc) if len(part)]
     if not groups:   # празен проект - първият елемент може и от плана
-        st.info(t("ℹ️ Няма елементи - добавете ги с „➕ Нов елемент“ вдясно от плана или в таблица 1."))
+        st.info(t("ℹ️ Няма елементи - добавете ги с „➕ Нов елемент“ вдясно от плана или в таблицата с кофражни елементи."))
         groups = [("", df_calc.iloc[0:0])]
     choice = 0
     if len(groups) > 1:
@@ -3197,8 +3376,8 @@ def render_floor_tab(df_calc, current):
                  "приближава, влачене на празно място мести изгледа. Местата, които нагласите, се пазят с проекта."))
     st.caption(t("„➕ Нов елемент“ (вдясно от плана) и „✏️ Размери“ на избрания елемент (или двоен клик върху него) "
                  "отварят прозорец с полетата. В лентата: „⧉ Копирай“ (Ctrl+C) и „📋 Постави“ (Ctrl+V - там, където "
-                 "е мишката) - още един брой, „🗑 Изтрий“ (Delete). Промените отиват направо в таблица 1 и се "
-                 "записват - незаписаните промени в таблица 1 се губят."))
+                 "е мишката) - още един брой, „🗑 Изтрий“ (Delete). Промените отиват направо в таблицата с кофражни "
+                 "елементи и се записват - незаписаните промени в нея се губят."))
     if bg and auto_on:
         how = list(store.get("how", {}).values())
         if how:
@@ -3211,7 +3390,8 @@ def render_floor_tab(df_calc, current):
     # нов ключ при ново поставяне по чертежа - иначе компонентът връща старите места и ги записва като преместени
     ckey = f"floor_{fkey}_{store['reset']}_{store.get('auto_n', 0)}_{store.get('edit_n', 0)}"
     data = {
-        "pieces": [{k: p[k] for k in ("id", "label", "poly", "rings", "forms", "cx", "cy", "w", "h", "group")}
+        "pieces": [{**{k: p[k] for k in ("id", "label", "poly", "rings", "forms", "cx", "cy", "w", "h", "group")},
+                    "gtitle": group_title(p["group"], t(GROUP_WORD)) if p["group"] else ""}
                    for p in pieces],
         "positions": store["positions"],
         "bg": bg_data,
@@ -3230,7 +3410,7 @@ def render_floor_tab(df_calc, current):
                   "copied": t("Копиран: {name} - Ctrl+V го поставя там, където е мишката.", name="{name}"),
                   "multi": t("Избрани {n} - „🔗 Обедини“ вдясно ги обединява (Ctrl + клик - добави / махни).",
                              n="{n}"),
-                  "group": t("🔗 Обединен елемент {name}", name="{name}")},
+                  "group": "🔗 {name}"},
     }
     col_plan, col_side = st.columns([5, 1])   # вдясно - „➕ Нов елемент“ и „✏️ Размери“
     with col_plan:
@@ -3292,6 +3472,7 @@ with floor_box:
     render_floor_tab(df_calc, current)
 with preview_box:
     render_elements_preview()
+render_side_tables(side_tables)
 with tab3:
     render_specification_tab(df_calc)
 with tab4:
