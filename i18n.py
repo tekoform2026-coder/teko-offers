@@ -224,12 +224,15 @@ EN = {
     "Влачете елементите с мишката до мястото им (приблизително е достатъчно). Клик върху елемент го избира: "
     "кръгчето над него го върти под всякакъв ъгъл (през 5°, със Shift - през 1°), „Ъгъл“ - точен ъгъл, "
     "„↺ 90°“ / „↻ 90°“ (или клавиш R) - на 90°, „⇋ Огледално“ (или M) го обръща. Колелцето приближава, влачене на "
-    "празно място мести изгледа. Местата се пазят, докато страницата е отворена (не се записват в архива).":
+    "празно място мести изгледа. Местата, които нагласите, се пазят с проекта.":
         "Drag the elements with the mouse to their place (approximately is enough). A click on an element selects "
         "it: the circle above it rotates it to any angle (in 5° steps, with Shift - 1°), “Angle” - an exact angle, "
         "“↺ 90°” / “↻ 90°” (or the R key) - by 90°, “⇋ Mirror” (or M) flips it. The mouse wheel zooms, dragging an "
-        "empty spot moves the view. The positions are kept while the page is open (they are not saved in the "
-        "archive).",
+        "empty spot moves the view. The positions you set are saved with the project.",
+    "⚠️ Местата в 3D плана са твърде много за архива - пазят се само докато страницата е отворена.":
+        "⚠️ The positions in the 3D plan are too many for the archive - they are kept only while the page is open.",
+    "⚠️ Местата в 3D плана не можаха да се запишат: {error}":
+        "⚠️ The positions in the 3D plan could not be saved: {error}",
     "↺ 90°": "↺ 90°",
     "↻ 90°": "↻ 90°",
     "Ъгъл:": "Angle:",
