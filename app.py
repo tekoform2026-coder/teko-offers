@@ -325,14 +325,36 @@ def drawing_file_key(drawing):
     return (st.session_state.get("current_project"), drawing)
 
 def keep_drawing_file(drawing, uploaded_file):
-    """Файлът на разчетения чертеж - в сесията (не в архива), за фона в таб 2 „3D план на етажа“."""
-    st.session_state.setdefault("drawing_files", {})[drawing_file_key(drawing)] = {
-        "name": uploaded_file.name, "type": uploaded_file.type, "data": uploaded_file.getvalue()}
+    """Файлът на разчетения чертеж - в сесията, за фона в 3D плана; връща го ({name, type, data})."""
+    file = {"name": uploaded_file.name, "type": uploaded_file.type, "data": uploaded_file.getvalue()}
+    st.session_state.setdefault("drawing_files", {})[drawing_file_key(drawing)] = file
+    return file
+
+def store_drawing_file(drawing, file):
+    """
+    Чертежът - и с проекта (потребителят, 30.11.2026): файлът в Google Drive, забележките на AI и местата от
+    Gemini - в лист „Чертежи“. Без Drive в secrets - нищо (както преди, само в сесията).
+    """
+    pid = st.session_state.get("current_project")
+    if not projects_store.has_drive() or pid not in st.session_state["projects"]:
+        return
+    if len(file["data"]) > projects_store.DRIVE_MAX_MB * 1024 * 1024:
+        st.warning(t("⚠️ Чертежът „{name}“ е над {mb} MB - не е запазен с проекта (пази се само докато страницата "
+                     "е отворена).", name=drawing, mb=projects_store.DRIVE_MAX_MB))
+        return
+    try:
+        with st.spinner(t("Записване на чертежа в Google Drive...")):
+            projects_store.save_drawing(st.session_state["projects"], pid, drawing, file["name"], file["type"],
+                                        file["data"], notes=st.session_state.get("drawing_notes", {}).get(drawing),
+                                        places=st.session_state.get("drawing_places", {}).get(drawing_file_key(drawing)))
+        st.success(t("☁️ Чертежът „{name}“ е запазен с проекта в Google Drive.", name=drawing))
+    except Exception as exc:  # noqa: BLE001 - чертежът остава в сесията, разчитането не се губи
+        st.warning(t("⚠️ Чертежът „{name}“ не можа да се запише в Google Drive: {error}", name=drawing, error=exc))
 
 def drawing_file(drawing):
     """
-    Файлът на чертежа за фона: разчетеният в таб 1 (пази се, докато страницата е отворена) или качения в
-    момента в таб 1 със същото име. None - няма го (напр. проектът е отворен наново след F5).
+    Файлът на чертежа за фона: разчетеният в таб 1 (в сесията), качения в момента в таб 1 със същото име или
+    запазеният с проекта в Google Drive (веднъж за сесията). None - няма го.
     """
     saved = st.session_state.get("drawing_files", {}).get(drawing_file_key(drawing))
     if saved:
@@ -340,7 +362,23 @@ def drawing_file(drawing):
     current_upload = st.session_state.get("blueprint_upload")
     if drawing and current_upload is not None and current_upload.name == drawing:
         return {"name": current_upload.name, "type": current_upload.type, "data": current_upload.getvalue()}
-    return None
+    project = st.session_state["projects"].get(st.session_state.get("current_project")) or {}
+    info = (project.get("drawings") or {}).get(drawing) if drawing else None
+    failed = st.session_state.setdefault("drawing_files_failed", set())
+    if not info or drawing_file_key(drawing) in failed:
+        return None
+    try:
+        with st.spinner(t("Зареждане на чертежа от Google Drive...")):
+            loaded = projects_store.load_drawing_file(info)
+    except Exception as exc:  # noqa: BLE001 - без фон, не се опитва пак в тази сесия
+        st.warning(t("⚠️ Чертежът „{name}“ не можа да се зареди от Google Drive: {error}", name=drawing, error=exc))
+        loaded = None
+    if not loaded:
+        failed.add(drawing_file_key(drawing))
+        return None
+    file = {"name": info["file_name"], "type": info["type"], "data": loaded["data"]}
+    st.session_state.setdefault("drawing_files", {})[drawing_file_key(drawing)] = file
+    return file
 
 def unique_drawing_name(name, existing):
     """„план.pdf“, а ако го има - „план.pdf (2)“, „план.pdf (3)“ ..."""
@@ -1442,6 +1480,19 @@ def connect_projects_archive():
 archive, archive_error = connect_projects_archive()
 projects_store.use_archive(archive)
 
+@st.cache_resource(show_spinner=False)
+def connect_drawings_drive():
+    """Файловете на чертежите - в Google Drive през Apps Script на потребителя (secrets [google_drive])."""
+    try:
+        conf = st.secrets.get("google_drive")
+    except FileNotFoundError:
+        return None
+    if not conf or not conf.get("script_url") or not conf.get("key"):
+        return None
+    return projects_store.AppsScriptDrive(conf["script_url"], conf["key"])
+
+projects_store.use_drive(connect_drawings_drive())
+
 if "projects" not in st.session_state:
     st.session_state["projects"] = {}
 if "current_project" not in st.session_state:
@@ -1460,6 +1511,12 @@ def open_project(pid):
     st.session_state["edited_df"] = EMPTY_DF.copy() if elements is None else elements.copy()
     for key in ("excel_bytes", "delete_project_id", "drawing_notes", "delete_drawing"):
         st.session_state.pop(key, None)
+    # запазените с проекта чертежи: забележките на AI и местата от Gemini (файлът - при нужда, drawing_file)
+    for name, info in (project.get("drawings") or {}).items():
+        if info.get("notes"):
+            st.session_state.setdefault("drawing_notes", {})[name] = list(info["notes"])
+        if info.get("places"):
+            st.session_state.setdefault("drawing_places", {})[drawing_file_key(name)] = info["places"]
     reset_table_editors()
     st.session_state["blueprint_data"] = None
     h = project["std_height_cm"]
@@ -1718,6 +1775,8 @@ def render_drawing_manager(groups):
                         saved = st.session_state.get(store_key, {})
                         if drawing_file_key(dname) in saved:
                             saved[drawing_file_key(new_name)] = saved.pop(drawing_file_key(dname))
+                    projects_store.rename_drawing(st.session_state["projects"], st.session_state["current_project"],
+                                                  dname, new_name)
                     reset_table_editors()
                     save_current_project()
                     st.rerun()
@@ -1732,6 +1791,9 @@ def render_drawing_manager(groups):
                     st.session_state.get("drawing_notes", {}).pop(dname, None)
                     st.session_state.get("drawing_files", {}).pop(drawing_file_key(dname), None)
                     st.session_state.get("drawing_places", {}).pop(drawing_file_key(dname), None)
+                    if dname:   # и запазеният с проекта (лист „Чертежи“, файлът - в кошчето на Drive)
+                        projects_store.remove_drawing(st.session_state["projects"],
+                                                      st.session_state["current_project"], dname)
                     st.session_state.pop("delete_drawing", None)
                     reset_table_editors()
                     save_current_project()
@@ -1889,8 +1951,9 @@ with tab1:
                                     if double_check:
                                         notes += double_check_notes(blueprint_data.get("double_check") or [])
                                     st.session_state.setdefault("drawing_notes", {})[drawing] = notes + sources
-                                    # самият чертеж - за фона в „3D план на етажа“ (без ново качване в таб 2)
-                                    keep_drawing_file(drawing, uploaded_file)
+                                    # самият чертеж - за фона в 3D плана (без ново качване) и с проекта
+                                    # в Google Drive (потребителят, 30.11.2026)
+                                    store_drawing_file(drawing, keep_drawing_file(drawing, uploaded_file))
                                 except Exception as e:
                                     st.error(t("Грешка при анализа: {error}", error=e))
     else:
@@ -3008,10 +3071,16 @@ def render_floor_tab(df_calc, current):
                 st.rerun(scope="fragment")
         elif other is not None:
             file = {"name": other.name, "type": other.type, "data": other.getvalue()}
+            if own is None and drawing:   # файлът на чертежа (напр. стар проект) - запазва се с проекта
+                st.session_state.setdefault("drawing_files", {})[drawing_file_key(drawing)] = file
+                store_drawing_file(drawing, file)
         elif own:
             file = own
             places = st.session_state.get("drawing_places", {}).get(drawing_file_key(drawing))
             st.caption(t("Фонът е чертежът от таб 1: „{name}“.", name=own["name"]))
+        elif drawing and projects_store.has_drive():
+            st.caption(t("Файлът на „{name}“ не е запазен с проекта - качете го тук (ще се запази) или го "
+                         "разчетете в таб 1.", name=drawing))
         elif drawing:
             st.caption(t("Файлът на „{name}“ не е зареден (пази се само докато страницата е отворена) - качете го "
                          "тук или в таб 1.", name=drawing))
