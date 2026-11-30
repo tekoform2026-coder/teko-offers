@@ -1157,7 +1157,7 @@ def _merged_element_pages(story, head, parts, title_style, subtitle_style, secti
     елемент (частите на местата им от 3D плана), изгледите отпред на всички страни и общата сметка. Всяка страна -
     своя буква A, B, C ... (само в този PDF; краищата - без букви). parts - елементите на частите (разположенията).
     """
-    from floor_plan import group_side_letters, group_view_pngs   # floor_plan внася този модул
+    from floor_plan import group_detail_png, group_side_letters, group_view_pngs   # floor_plan внася този модул
     layouts = [part["layout"] for part in parts]
     sides = group_side_letters(layouts, head["pieces"], head["positions"])
     heights = list(dict.fromkeys(dt_num(panel_height_cm(lay)) for lay in layouts))
@@ -1166,31 +1166,22 @@ def _merged_element_pages(story, head, parts, title_style, subtitle_style, secti
                            + "; ".join(f"{label} ({_dims_label(lay)})" for label, lay in zip(head["parts"], layouts))
                            + f" | {dt('Височина:')} {' / '.join(heights)} cm | {dt('Брой:')} 1", subtitle_style))
     story.append(Spacer(1, 4))
-    imgs = []
-    for buf, box in zip(group_view_pngs(head["pieces"], head["positions"], sides=sides), (260, 285)):
+    # изгледът отгоре - подробно, като в прегледа (потребителят, 30.11.2026): панелите от долния ред с ширините, EX / IN,
+    # ригелите, буквите; без вертикализаторите; на цялата ширина, 3D изгледът - под него
+    top_buf = io.BytesIO(group_detail_png(layouts, head["pieces"], head["positions"], sides, dpi=200, fig_w=7.5))
+    view_3d = group_view_pngs(head["pieces"], head["positions"])[1]
+    for heading, buf, box_w, box_h in ((dt("TOP VIEW / ИЗГЛЕД ОТГОРЕ"), top_buf, 545, 400),
+                                       (dt("3D VIEW / 3D ИЗГЛЕД"), view_3d, 400, 260)):
         w, h = ImageReader(buf).getSize()
         buf.seek(0)
-        k = min(box / w, 330 / h)
-        imgs.append(RLImage(buf, width=w * k, height=h * k))
-    views = Table([[Paragraph(dt("TOP VIEW / ИЗГЛЕД ОТГОРЕ"), section_style),
-                    Paragraph(dt("3D VIEW / 3D ИЗГЛЕД"), section_style)], imgs], colWidths=[260, 285])
-    views.setStyle(TableStyle([('VALIGN', (0, 0), (-1, 0), 'BOTTOM'), ('VALIGN', (0, 1), (-1, 1), 'MIDDLE'),
-                               ('ALIGN', (0, 1), (-1, 1), 'CENTER'),
-                               ('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 0)]))
-    story.append(views)
-    story.append(Spacer(1, 6))
+        k = min(box_w / w, box_h / h)
+        view = Table([[Paragraph(heading, section_style)], [RLImage(buf, width=w * k, height=h * k)]], colWidths=[545])
+        view.setStyle(TableStyle([('ALIGN', (0, 1), (-1, 1), 'CENTER'),
+                                  ('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 0)]))
+        story.append(view)
+        story.append(Spacer(1, 6))
 
-    # изгледите отпред - страните с новите букви, по 2 на ред (двойка - само от части с еднаква височина)
-    faces = [(layouts[s["part"]], {**s["face"], "name": s["letter"]}) for s in sides]
-    rows, i = [], 0
-    while i < len(faces):
-        lay, face = faces[i]
-        pair = [face]
-        if i + 1 < len(faces) and (faces[i + 1][0]["height_levels"], faces[i + 1][0]["height_cm"]) ==                 (lay["height_levels"], lay["height_cm"]):
-            pair.append(faces[i + 1][1])
-        rows.append(_front_view_buf(lay, pair, title=(i == 0)))
-        i += len(pair)
-    _front_rows(story, rows)
+    _front_rows(story, group_front_bufs(layouts, sides))
     story.append(Spacer(1, 6))
 
     story.append(Paragraph(f"<b>{dt('Необходим артикул за елемента')}</b>",
@@ -1207,6 +1198,24 @@ def _merged_element_pages(story, head, parts, title_style, subtitle_style, secti
                                ('BOTTOMPADDING', (0, 0), (-1, -1), 3), ('TOPPADDING', (0, 0), (-1, -1), 3),
                                ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#CCCCCC'))]))
     story.append(table)
+
+
+def group_front_bufs(layouts, sides, title=True):
+    """
+    Изгледите отпред на обединен елемент - страните с буквите на целия елемент (floor_plan.group_side_letters), по 2
+    на ред (двойка - само от части с еднаква височина). PDF и прегледът на елементите.
+    """
+    faces = [(layouts[s["part"]], {**s["face"], "name": s["letter"]}) for s in sides]
+    rows, i = [], 0
+    while i < len(faces):
+        lay, face = faces[i]
+        pair = [face]
+        if i + 1 < len(faces) and ((faces[i + 1][0]["height_levels"], faces[i + 1][0]["height_cm"]) ==
+                                   (lay["height_levels"], lay["height_cm"])):
+            pair.append(faces[i + 1][1])
+        rows.append(_front_view_buf(lay, pair, title=title and i == 0))
+        i += len(pair)
+    return rows
 
 
 def _front_rows(story, front_bufs):
