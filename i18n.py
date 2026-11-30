@@ -189,6 +189,21 @@ EN = {
     "Фонът е чертежът от таб 1: „{name}“.": "The background is the drawing from tab 1: “{name}”.",
     "Файлът на „{name}“ не е зареден (пази се само докато страницата е отворена) - качете го тук или в таб 1.":
         "The file of “{name}” is not loaded (it is kept only while the page is open) - upload it here or in tab 1.",
+    "Файлът на „{name}“ не е запазен с проекта - качете го тук (ще се запази) или го разчетете в таб 1.":
+        "The file of “{name}” is not saved with the project - upload it here (it will be saved) or read it in tab 1.",
+
+    # Чертежите с проекта в Google Drive (30.11.2026)
+    "⚠️ Чертежът „{name}“ е над {mb} MB - не е запазен с проекта (пази се само докато страницата е отворена).":
+        "⚠️ The drawing “{name}” is over {mb} MB - it is not saved with the project (it is kept only while the "
+        "page is open).",
+    "Записване на чертежа в Google Drive...": "Saving the drawing to Google Drive...",
+    "☁️ Чертежът „{name}“ е запазен с проекта в Google Drive.":
+        "☁️ The drawing “{name}” is saved with the project in Google Drive.",
+    "⚠️ Чертежът „{name}“ не можа да се запише в Google Drive: {error}":
+        "⚠️ The drawing “{name}” could not be saved to Google Drive: {error}",
+    "Зареждане на чертежа от Google Drive...": "Loading the drawing from Google Drive...",
+    "⚠️ Чертежът „{name}“ не можа да се зареди от Google Drive: {error}":
+        "⚠️ The drawing “{name}” could not be loaded from Google Drive: {error}",
     "Чертеж (PDF или картина):": "Drawing (PDF or image):",
     "Страница:": "Page:",
     "Мащаб на чертежа 1:": "Drawing scale 1:",
