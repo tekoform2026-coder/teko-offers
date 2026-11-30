@@ -1791,9 +1791,9 @@ def render_drawing_manager(groups):
                     st.session_state.get("drawing_notes", {}).pop(dname, None)
                     st.session_state.get("drawing_files", {}).pop(drawing_file_key(dname), None)
                     st.session_state.get("drawing_places", {}).pop(drawing_file_key(dname), None)
-                    if dname:   # и запазеният с проекта (лист „Чертежи“, файлът - в кошчето на Drive)
-                        projects_store.remove_drawing(st.session_state["projects"],
-                                                      st.session_state["current_project"], dname)
+                    # и запазеното с проекта (листове „Чертежи“ и „3D план“, файлът - в кошчето на Drive)
+                    projects_store.remove_drawing(st.session_state["projects"],
+                                                  st.session_state["current_project"], dname or "")
                     st.session_state.pop("delete_drawing", None)
                     reset_table_editors()
                     save_current_project()
@@ -2714,6 +2714,7 @@ def floor_apply(store, pieces, drawing, action, place=None, row_width_cm=ROW_WID
     reset_table_editors()
     st.session_state["edited_df"] = new_df
     save_current_project()
+    save_floor_positions(store, new_pieces, drawing)
     st.session_state.pop("excel_bytes", None)
     st.session_state["floor_saved"] = True
     st.rerun()
@@ -2942,6 +2943,24 @@ def floor_ungroup(store, pieces, drawing, group, row_width_cm):
                 edit=apply_floor_group(df, changes, element_signature))
 
 
+def save_floor_positions(store, pieces, drawing):
+    """
+    Местата в 3D плана - с проекта (потребителят, 30.11.2026, лист „3D план“): нагласените (преместени с мишката и
+    след промяна от плана); без обединените - те са в group_pos. Записва се само при промяна.
+    """
+    pid = st.session_state.get("current_project")
+    if pid not in st.session_state["projects"]:
+        return
+    kept = store.get("moved", set()) | store.get("fixed", set())
+    positions = {p["id"]: store["positions"][p["id"]] for p in pieces
+                 if p["id"] in kept and not p["group"] and p["id"] in store["positions"]}
+    try:
+        if not projects_store.save_floor_positions(st.session_state["projects"], pid, drawing, positions):
+            st.warning(t("⚠️ Местата в 3D плана са твърде много за архива - пазят се само докато страницата е "
+                         "отворена."))
+    except Exception as exc:  # noqa: BLE001 - местата остават в сесията
+        st.warning(t("⚠️ Местата в 3D плана не можаха да се запишат: {error}", error=exc))
+
 def save_group_positions(pieces, positions, ids):
     """Преместен / завъртян обединен елемент - мястото на частите му в таблицата (group_pos) и в архива."""
     df = st.session_state["edited_df"].reset_index(drop=True)
@@ -3051,7 +3070,12 @@ def render_floor_tab(df_calc, current):
                                                      if groups[i][0] else t("Без чертеж (въведени ръчно)")))
     drawing, part = groups[choice]
     fkey = hashlib.md5(f"{current['id']}|{drawing}".encode()).hexdigest()[:10]
-    store = st.session_state.setdefault("floor_plans", {}).setdefault(fkey, {"positions": {}, "bg": None, "reset": 0})
+    plans = st.session_state.setdefault("floor_plans", {})
+    if fkey not in plans:   # местата, запазени с проекта (30.11.2026) - остават, където са (не се местят по чертежа)
+        saved = (current.get("floor") or {}).get(drawing) or {}
+        plans[fkey] = {"positions": {pid: dict(pos) for pid, pos in saved.items()}, "bg": None, "reset": 0,
+                       "fixed": set(saved)}
+    store = plans[fkey]
     pieces = floor_pieces(part)
 
     places = None   # местата от Gemini - само за разчетения чертеж
@@ -3170,8 +3194,7 @@ def render_floor_tab(df_calc, current):
     st.caption(t("Влачете елементите с мишката до мястото им (приблизително е достатъчно). Клик върху елемент го "
                  "избира: кръгчето над него го върти под всякакъв ъгъл (през 5°, със Shift - през 1°), „Ъгъл“ - "
                  "точен ъгъл, „↺ 90°“ / „↻ 90°“ (или клавиш R) - на 90°, „⇋ Огледално“ (или M) го обръща. Колелцето "
-                 "приближава, влачене на празно място мести изгледа. Местата се пазят, докато страницата е отворена "
-                 "(не се записват в архива)."))
+                 "приближава, влачене на празно място мести изгледа. Местата, които нагласите, се пазят с проекта."))
     st.caption(t("„➕ Нов елемент“ (вдясно от плана) и „✏️ Размери“ на избрания елемент (или двоен клик върху него) "
                  "отварят прозорец с полетата. В лентата: „⧉ Копирай“ (Ctrl+C) и „📋 Постави“ (Ctrl+V - там, където "
                  "е мишката) - още един брой, „🗑 Изтрий“ (Delete). Промените отиват направо в таблица 1 и се "
@@ -3227,6 +3250,7 @@ def render_floor_tab(df_calc, current):
             if grouped:   # обединен елемент - мястото се записва (остава след F5)
                 save_group_positions(pieces, store["positions"], grouped)
                 seen.update({pid: dict(store["positions"][pid]) for pid in grouped})
+            save_floor_positions(store, pieces, drawing)   # другите - в лист „3D план“
     measured = getattr(result, "calib", None)
     if measured and bg:
         bg["cm_per_px"] *= st.session_state.get(f"floor_known_{fkey}", 1000.0) / measured
@@ -3241,6 +3265,7 @@ def render_floor_tab(df_calc, current):
         store.pop("auto_key", None)
         store["reset"] += 1
         store.pop("pdf", None)
+        save_floor_positions(store, pieces, drawing)   # запазените места се махат
         st.rerun(scope="fragment")
     with col_lang:
         floor_lang = doc_language_select("doc_lang_floor")
