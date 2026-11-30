@@ -8,6 +8,7 @@
 """
 import heapq
 import io
+import re
 
 import numpy as np
 import matplotlib
@@ -17,9 +18,11 @@ from matplotlib.collections import PolyCollection
 from matplotlib.path import Path
 from matplotlib.transforms import Affine2D
 
-from drawing_generator import (_plan_geometry, _face_strips, PANEL_T, COLOR_3D_PANEL, COLOR_3D_COMPENSATOR,
-                               COLOR_3D_CORNER, COLOR_3D_CORNER_IN, COLOR_3D_CONCRETE, COLOR_3D_EDGE, COLOR_BOARD,
-                               TOP_PANEL, TOP_PANEL_BORDER, TOP_EX, TOP_IN, TOP_CONCRETE_BORDER)
+from drawing_generator import (_plan_geometry, _face_strips, _top_accessories, PANEL_T, COLOR_3D_PANEL,
+                               COLOR_3D_COMPENSATOR, COLOR_3D_CORNER, COLOR_3D_CORNER_IN, COLOR_3D_CONCRETE,
+                               COLOR_3D_EDGE, COLOR_BOARD, COLOR_BOARD_BORDER, TOP_PANEL, TOP_PANEL_BORDER, TOP_EX,
+                               TOP_EX_BORDER, TOP_IN, TOP_CONCRETE, TOP_CONCRETE_BORDER, TOP_TEXT, TOP_WALER,
+                               TOP_WALER_BORDER, TOP_WALER_T)
 from teko_calculator import IN_CORNER_CM, _face_rows, board_cm, face_row_pieces, is_compensator_row
 from doc_lang import dt
 
@@ -276,6 +279,25 @@ def group_of(data):
     """Името на обединения елемент на реда („“ - не е обединен)."""
     value = data.get("group") if hasattr(data, "get") else None
     return value.strip() if isinstance(value, str) else ""
+
+
+GROUP_WORD = "Обединен елемент"
+_GROUP_CODE = re.compile(r"^[^\W\d_]{0,3}\d+[^\W\d_]?$")   # „Е1“, „E12“, „ОЕ3“ - кратък код
+
+
+def group_title(name, word=None):
+    """
+    Надписът на обединения елемент (потребителят, 30.11.2026 - името се сменя цялото, напр. „Асансьорна шахта“):
+    кратък код („Е1“ - старите имена) - „Обединен елемент Е1“; име, което започва с „Обединен елемент“ - думата на
+    езика на документа; друго име - както е. word - думата „Обединен елемент“ (по подразбиране - dt()).
+    """
+    name = (name or "").strip()
+    word = dt(GROUP_WORD) if word is None else word
+    if name.lower().startswith(GROUP_WORD.lower()):
+        return (word + name[len(GROUP_WORD):]).strip()
+    if not name or _GROUP_CODE.match(name):
+        return f"{word} {name}".strip()
+    return name
 
 
 def touching_ends(pieces, positions):
@@ -656,6 +678,7 @@ def _join(work, i, f, place, ef, uf, Pf, j, g, eg, ug, Pg):
         fx, fy, f_axis = place[f["name"]][:3]
         _move_face(lay, place, f, (fx if f_axis == 'x' else fy) - gap - sum(g_seq))
     _set_face(lay, f, segs, flip)
+    f["parts"] = sorted(set(f.get("parts", [i])) | set(g.get("parts", [j])))   # обща страна - за таблицата
     work[j]["layout"]["faces"].remove(g)
     work[j]["layout"]["face_place"].pop(g["name"], None)
 
@@ -1098,7 +1121,7 @@ def _label_spots(pieces, positions):
         if p.get("group"):
             if p["group"] not in groups:
                 groups[p["group"]] = len(spots)
-                spots.append([[], [], [], f"{dt('Обединен елемент')} {p['group']}"])
+                spots.append([[], [], [], group_title(p["group"])])
             xs, ys, tops, _text = spots[groups[p["group"]]]
             xs.append(pos["x"]), ys.append(pos["y"]), tops.append(top)
         else:
@@ -1149,12 +1172,37 @@ def _side_letter(i):
     return abc[i] if i < len(abc) else abc[i // len(abc) - 1] + abc[i % len(abc)]
 
 
+MIRROR_MAX_CM = 150   # огледални страни - една срещу друга през бетона, до толкова (дебелина + 2 x кофраж)
+SIDE_WORDS = {2: ["ляво", "дясно"], 3: ["ляво", "среда", "дясно"]}
+
+
+def _mirror_partners(sides):
+    """За всяка страна - огледалните ѝ (успоредни, с обратна посока навън, зад нея през бетона, застъпват се)."""
+    partners = []
+    for s in sides:
+        found = []
+        for j, o in enumerate(sides):
+            if o is s or abs(s["u"] @ o["u"]) < 0.999 or s["n"] @ o["n"] > -0.999:
+                continue
+            d = (o["a"] - s["a"]) @ s["n"]
+            if d >= -1 or d < -MIRROR_MAX_CM:
+                continue
+            lo, hi = sorted(((o["a"] - s["a"]) @ s["u"], (o["b"] - s["a"]) @ s["u"]))
+            if min(hi, s["length"]) - max(lo, 0.0) > 5:
+                found.append((-d, j))
+        nearest = min((d for d, _j in found), default=0)
+        partners.append([j for d, j in found if d <= nearest + 2])
+    return partners
+
+
 def group_side_letters(layouts, pieces, positions):
     """
-    Обединен елемент в PDF-а (потребителят, 29.11.2026): всяка страна на целия елемент - своя буква (A, B, C ...),
-    по часовника около елемента от горе вляво; краищата - без букви. layouts и pieces - частите в един и същи ред.
-    Връща [{"part", "face", "letter", "mid" (средата на външния ръб на кофража), "u" (по страната), "n" (навън),
-    "length"}].
+    Буквите на страните на обединен елемент (потребителят, 30.11.2026 - като при другите елементи): огледалните
+    страни (двете лица на една стена) - една буква, A и A1; срещу една страна няколко (между ъгли IN) - „A1 ляво“,
+    „A1 дясно“ (гледано отвътре). Буквата - на по-дългата страна, по часовника около елемента от горе вляво; краищата -
+    без букви. layouts и pieces - частите в един и същи ред.
+    Връща по реда на буквите [{"part", "face", "letter", "mid" (средата на външния ръб на кофража), "u" (по страната),
+    "n" (навън), "length", "parts" (частите на обща страна)}].
     """
     sides = []
     for k, (lay, p) in enumerate(zip(layouts, pieces)):
@@ -1163,19 +1211,39 @@ def group_side_letters(layouts, pieces, positions):
         for face in _wall_faces(lay):
             a, b, u, n = _face_line(p, positions[p["id"]], {**face, "normal": strips[face["name"]][5]}, place)
             n = n / max(np.hypot(*n), 1e-9)
-            sides.append({"part": k, "face": face, "mid": (a + b) / 2 + n * PANEL_T / 2,
-                          "u": u / max(np.hypot(*u), 1e-9), "n": n, "length": float(np.hypot(*(b - a)))})
+            u = u / max(np.hypot(*u), 1e-9)
+            sides.append({"part": k, "face": face, "a": a, "b": b, "mid": (a + b) / 2 + n * PANEL_T / 2,
+                          "u": u, "n": n, "length": float(np.hypot(*(b - a))), "parts": face.get("parts", [k])})
     if not sides:
         return []
     center = np.mean([s["mid"] for s in sides], axis=0)
-    sides.sort(key=lambda s: ((135 - np.degrees(np.arctan2(s["mid"][1] - center[1], s["mid"][0] - center[0]))) % 360,
-                              s["part"]))
-    for i, s in enumerate(sides):
-        s["letter"] = _side_letter(i)
-    return sides
+    order = sorted(range(len(sides)), key=lambda i: (
+        (135 - np.degrees(np.arctan2(sides[i]["mid"][1] - center[1], sides[i]["mid"][0] - center[0]))) % 360,
+        sides[i]["part"]))
+    partners = _mirror_partners(sides)
+    letters, result, n_letters = {}, [], 0
+    for primary_only in (True, False):
+        for i in order:
+            s = sides[i]
+            if i in letters or (primary_only and any(sides[j]["length"] > s["length"] + 0.5 for j in partners[i])):
+                continue
+            letter = _side_letter(n_letters)
+            n_letters += 1
+            letters[i] = letter
+            result.append(i)
+            mates = [j for j in partners[i] if j not in letters]
+            # отляво надясно, гледано отвътре: гледа се към бетона (посоката s["n"]), дясното е (n_y, -n_x)
+            right = np.array([s["n"][1], -s["n"][0]])
+            mates.sort(key=lambda j: sides[j]["mid"] @ right)
+            words = SIDE_WORDS.get(len(mates)) or (["ляво"] + [f"среда {m}" for m in range(1, len(mates) - 1)]
+                                                   + ["дясно"])
+            for m, j in enumerate(mates):
+                letters[j] = f"{letter}1" + (f" {words[m]}" if len(mates) > 1 else "")
+                result.append(j)
+    return [{**sides[i], "letter": letters[i]} for i in result]
 
 
-def _draw_side_letters(fig, ax, sides, size=8):
+def _draw_side_letters(fig, ax, sides, size=8, extra_pt=0.0):
     """
     Буквите на страните: в средата на страната, отвън, завъртени по нея (над стената, за която са); при застъпване -
     леко по страната наляво / надясно (не повече от половината ѝ дължина).
@@ -1189,11 +1257,10 @@ def _draw_side_letters(fig, ax, sides, size=8):
         angle = np.degrees(np.arctan2(s["n"][0], -s["n"][1]))
         if abs(angle) > 90.5:
             angle = angle - 180 if angle > 0 else angle + 180
-        off = s["n"] * (size * 0.9)   # точки навън от кофража
-        txt = ax.annotate(s["letter"], xy=tuple(s["mid"]), xytext=tuple(off), textcoords='offset points',
+        off = s["n"] * (size * 0.9 + extra_pt)   # точки навън от кофража (и ригела - extra_pt)
+        txt = ax.annotate(s["letter"].split()[0], xy=tuple(s["mid"]), xytext=tuple(off), textcoords='offset points',
                           ha='center', va='center', rotation=angle, rotation_mode='anchor', fontsize=size,
-                          fontweight='bold', color='#0B3D91', zorder=6, annotation_clip=False,
-                          bbox=dict(boxstyle='round,pad=0.12', fc='white', ec='#0B3D91', lw=0.5))
+                          fontweight='bold', color='black', zorder=6, annotation_clip=False)
         step = max(s["length"] / 10, 3.0)
         for k in [0] + [j * sgn for j in range(1, 6) for sgn in (1, -1)]:
             if abs(k * step) > s["length"] / 2:
@@ -1211,6 +1278,79 @@ def group_top_png(pieces, positions, dpi=150):
     draw_floor_plan(ax, pieces, positions, labels=False)
     buf = io.BytesIO()
     fig.savefig(buf, format='png', dpi=dpi, bbox_inches='tight')
+    plt.close(fig)
+    return buf.getvalue()
+
+
+def group_detail_png(layouts, pieces, positions, sides=None, dpi=150, fig_w=10.0):
+    """
+    Обединен елемент в прегледа на елементите (потребителят, 30.11.2026 - подробно като другите елементи): изгледът
+    отгоре на частите на местата им - долният ред панели с ширините, дъските, ъглите EX / IN, ригелите и буквите на
+    страните; без вертикализаторите.
+    """
+    T = PANEL_T
+    items = []   # (вид, точки на етажа, надпис, посока по страната)
+    for lay, p in zip(layouts, pieces):
+        M, t = _transform(p, positions[p["id"]])
+        world = lambda pts: (M @ np.array(pts, float).T).T + t
+        poly, place, corners = _plan_geometry(lay)
+        items.append(("concrete", world(poly), [world(r) for r in _rings(poly)], None))
+        for face in lay["faces"]:
+            x0, y0, axis, *rev = place[face["name"]]
+            u = np.array([1.0, 0.0]) if axis == 'x' else np.array([0.0, 1.0])
+            pieces_row = face_row_pieces(face, lay["height_levels"][0], face["rows"][0])
+            s = 0.0
+            for w, is_board, panel_w in (pieces_row[::-1] if rev and rev[0] else pieces_row):
+                rect = ([[x0 + s, y0], [x0 + s + w, y0], [x0 + s + w, y0 + T], [x0 + s, y0 + T]] if axis == 'x'
+                        else [[x0, y0 + s], [x0 + T, y0 + s], [x0 + T, y0 + s + w], [x0, y0 + s + w]])
+                items.append(("board" if is_board else "panel", world(rect), f"{int(panel_w)}", M @ u))
+                s += w
+        for kind, x, y in corners:
+            items.append((kind, world([[x, y], [x + T, y], [x + T, y + T], [x, y + T]]), kind, M @ np.array([1.0, 0])))
+        walers, _props = _top_accessories(lay, place, poly)   # вертикализаторите - не
+        for x, y, w, h in walers:
+            items.append(("waler", world([[x, y], [x + w, y], [x + w, y + h], [x, y + h]]), None, None))
+    pts = np.vstack([it[1] for it in items])
+    (x_min, y_min), (x_max, y_max) = pts.min(axis=0), pts.max(axis=0)
+    pad = 0.06 * max(x_max - x_min, y_max - y_min) + 15   # място за буквите отвън
+    x_min, x_max, y_min, y_max = x_min - pad, x_max + pad, y_min - pad, y_max + pad
+    fig_h = max(2.0, min(14.0, fig_w * (y_max - y_min) / (x_max - x_min)))
+    fig, ax = plt.subplots(figsize=(fig_w, fig_h))
+    ax.set_xlim(x_min, x_max)
+    ax.set_ylim(y_min, y_max)
+    ax.set_aspect('equal')
+    ax.axis('off')
+    fig.subplots_adjust(left=0, right=1, top=1, bottom=0)
+    bbox = ax.get_window_extent().transformed(fig.dpi_scale_trans.inverted())
+    pt_per_cm = min(bbox.width / (x_max - x_min), bbox.height / (y_max - y_min)) * 72
+    style = {"panel": (TOP_PANEL, TOP_PANEL_BORDER, 2), "board": (COLOR_BOARD, COLOR_BOARD_BORDER, 2),
+             "EX": (TOP_EX, TOP_EX_BORDER, 3), "IN": (TOP_IN, TOP_EX_BORDER, 3),
+             "waler": (TOP_WALER, TOP_WALER_BORDER, 2.5)}
+    for kind, quad, label, u in items:
+        if kind == "concrete":
+            ax.add_patch(plt.Polygon(quad, closed=True, fc=TOP_CONCRETE, ec='none', zorder=1))
+            for ring in label:
+                ax.add_patch(plt.Polygon(ring, closed=True, fill=False, ec=TOP_CONCRETE_BORDER, lw=0.8, zorder=1))
+            continue
+        fc, ec, z = style[kind]
+        ax.add_patch(plt.Polygon(quad, closed=True, fc=fc, ec=ec, lw=0.5, zorder=z))
+        if kind not in ("panel", "EX", "IN"):
+            continue
+        # надписът - по страната (изправен), колкото се събира в панела
+        angle = np.degrees(np.arctan2(u[1], u[0]))
+        if angle > 90.5 or angle < -89.5:
+            angle = angle - 180 if angle > 0 else angle + 180
+        along = float(np.hypot(*(quad[1] - quad[0]))) if kind == "panel" else T
+        fs = min(7.5, along * pt_per_cm * 0.8 / (0.62 * len(label)), T * pt_per_cm * 0.8)
+        if fs < 2.5:
+            continue
+        cx, cy = quad.mean(axis=0)
+        ax.text(cx, cy, label, ha='center', va='center', fontsize=fs, fontweight='bold', rotation=angle,
+                rotation_mode='anchor', color='white' if kind == "IN" else TOP_TEXT, zorder=4)
+    if sides:
+        _draw_side_letters(fig, ax, sides, size=9, extra_pt=TOP_WALER_T * pt_per_cm)
+    buf = io.BytesIO()
+    fig.savefig(buf, format='png', dpi=dpi, bbox_inches='tight', pad_inches=0.05)
     plt.close(fig)
     return buf.getvalue()
 
@@ -1653,7 +1793,7 @@ function setLabel(t, p, fs, x, S) {
   t.replaceChildren();
   if (p.group) {
     const g = el("tspan", { x, dy: "0", class: "g" });
-    g.textContent = (S.data.texts.group || "🔗 {name}").replace("{name}", p.group);
+    g.textContent = (S.data.texts.group || "🔗 {name}").replace("{name}", p.gtitle || p.group);
     t.append(g);
     return;
   }
