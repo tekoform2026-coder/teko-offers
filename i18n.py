@@ -171,10 +171,10 @@ EN = {
     "📄 Оферта": "📄 Offer",
     "📦 Складова наличност": "📦 Stock",
     "🏗️ 3D план": "🏗️ 3D Plan",
-    "✏️ Таблица 1": "✏️ Table 1",
-    "2. Таблица 1": "2. Table 1",
+    "✏️ Таблица с кофражни елементи": "✏️ Formwork elements table",
+    "2. Таблица с кофражни елементи": "2. Formwork elements table",
     "🔗 Обединени елементи": "🔗 Merged elements",
-    "🔗 Обединен елемент {name} - {n} части": "🔗 Merged element {name} - {n} parts",
+    "🔗 {name} - {n} части": "🔗 {name} - {n} parts",
     "Частите на всеки обединен елемент - за промяна на дължините и дебелините. Изтрито име в „🔗 Обединен елемент“ - "
     "частта става отделен елемент. Местата на частите - в 3D плана (таб 1).":
         "The parts of each merged element - to change the lengths and thicknesses. A deleted name in "
@@ -243,15 +243,15 @@ EN = {
     "Кликнете в другия край на котата.": "Click the other end of the dimension.",
     "Влачете елементите; клик върху елемент го избира.": "Drag the elements; a click on an element selects it.",
     "Избран: {name} - кръгчето го върти.": "Selected: {name} - the circle rotates it.",
-    "✅ Таблица 1 е обновена и проектът е записан.": "✅ Table 1 is updated and the project is saved.",
+    "✅ Таблицата с кофражни елементи е обновена и проектът е записан.": "✅ The formwork elements table is updated and the project is saved.",
     "„➕ Нов елемент“ (вдясно от плана) и „✏️ Размери“ на избрания елемент (или двоен клик върху него) отварят "
     "прозорец с полетата. В лентата: „⧉ Копирай“ (Ctrl+C) и „📋 Постави“ (Ctrl+V - там, където е мишката) - още "
-    "един брой, „🗑 Изтрий“ (Delete). Промените отиват направо в таблица 1 и се записват - незаписаните промени в "
-    "таблица 1 се губят.":
+    "един брой, „🗑 Изтрий“ (Delete). Промените отиват направо в таблицата с кофражни елементи и се записват - "
+    "незаписаните промени в нея се губят.":
         "“➕ New element” (to the right of the plan) and “✏️ Dimensions” of the selected element (or a double click "
         "on it) open a window with the fields. In the bar: “⧉ Copy” (Ctrl+C) and “📋 Paste” (Ctrl+V - where the mouse "
-        "is) - one more piece, “🗑 Delete” (Delete). The changes go straight into table 1 and are saved - unsaved "
-        "changes in table 1 are lost.",
+        "is) - one more piece, “🗑 Delete” (Delete). The changes go straight into the formwork elements table and are "
+        "saved - unsaved changes in it are lost.",
     "✏️ Размери на елемента": "✏️ Element dimensions",
     "✏️ Размери": "✏️ Dimensions",
     "🗑 Изтриване": "🗑 Deleting",
@@ -259,15 +259,15 @@ EN = {
         "The name and the dimensions of the selected element (or a double click on it).",
     "Избран: {name}": "Selected: {name}",
     "Кликнете елемент в плана, за да го изберете.": "Click an element in the plan to select it.",
-    "ℹ️ Няма елементи - добавете ги с „➕ Нов елемент“ вдясно от плана или в таблица 1.":
-        "ℹ️ No elements - add them with “➕ New element” to the right of the plan or in table 1.",
+    "ℹ️ Няма елементи - добавете ги с „➕ Нов елемент“ вдясно от плана или в таблицата с кофражни елементи.":
+        "ℹ️ No elements - add them with “➕ New element” to the right of the plan or in the formwork elements table.",
     "➕ Нов елемент": "➕ New element",
     "⧉ Копирай": "⧉ Copy",
     "📋 Постави": "📋 Paste",
     "Копиран: {name} - Ctrl+V го поставя там, където е мишката.":
         "Copied: {name} - Ctrl+V pastes it where the mouse is.",
-    "Да се изтрие ли „{name}“? Бройката в таблица 1 намалява с 1 (при 1 бр. редът се маха).":
-        "Delete “{name}”? The quantity in table 1 goes down by 1 (at 1 pc. the row is removed).",
+    "Да се изтрие ли „{name}“? Бройката в таблицата с кофражни елементи намалява с 1 (при 1 бр. редът се маха).":
+        "Delete “{name}”? The quantity in the formwork elements table goes down by 1 (at 1 pc. the row is removed).",
     "🗑 Да, изтрий": "🗑 Yes, delete",
     "📍 Постави под чертежа": "📍 Place below the drawing",
     "Попълнете: {missing}.": "Fill in: {missing}.",
@@ -403,7 +403,6 @@ EN = {
         "changes in the table are lost - click “Save and Calculate” first.",
     "ℹ️ Таблицата е празна - няма редове за промяна.": "ℹ️ The table is empty - there are no rows to change.",
     "✅ Височина {h} см е записана в {n} реда.": "✅ Height {h} cm was written into {n} rows.",
-    "✏️ Таблица с вертикални кофражни елементи": "✏️ Vertical formwork elements table",
     "Тип елемент": "Element type",
     "Наименование / Маркировка": "Name / Mark",
     "Брой": "Qty",
@@ -681,13 +680,15 @@ EN = {
     "край 3": "end 3",
     "**Части ({n}):** {names}": "**Parts ({n}):** {names}",
     "Име на обединения елемент": "Name of the combined element",
-    "В сметките, PDF, Excel и офертата излиза като „Обединен елемент {name}“. Допрените части се доближават до "
-    "бетона, страните по една линия се редят като една, край в страната на друга част - 2 x IN.":
-        "Shown as “Combined element {name}” in the bill of quantities, PDF, Excel and the offer. Touching parts are "
+    "В сметките, PDF, Excel и офертата излиза като „{name}“ (името може да се смени цялото, напр. „Асансьорна "
+    "шахта“). Допрените части се доближават до бетона, страните по една линия се редят като една, край в страната на "
+    "друга част - 2 x IN.":
+        "Shown as “{name}” in the bill of quantities, PDF, Excel and the offer (the whole name can be changed, e.g. "
+        "“Elevator shaft”). Touching parts are "
         "moved together up to the concrete, faces on one line are laid out as one, an end against the side of another "
         "part gets 2 x IN.",
-    "⚠️ Обединен елемент {name}: общото редене не стана ({err}) - частите са редени поотделно.":
-        "⚠️ Combined element {name}: the joint layout failed ({err}) - the parts are laid out separately.",
+    "⚠️ {name}: общото редене не стана ({err}) - частите са редени поотделно.":
+        "⚠️ {name}: the joint layout failed ({err}) - the parts are laid out separately.",
     "**Краища, които опират в друга част** - отварят се (без чело и 2 x EX):":
         "**Ends that touch another part** - they are opened (no end panel and no 2 x EX):",
     "{part}: {end} опира в {other}": "{part}: {end} touches {other}",
@@ -702,14 +703,51 @@ EN = {
         "Ctrl + click (or Shift + click) the elements in the plan, then “🔗 Combine” - one combined element with a new "
         "name in the bill of quantities, PDF, Excel and the offer.",
     "✂️ Раздели": "✂️ Split",
-    "Частите на „{name}“ стават отделни елементи (отворените краища остават отворени - сложете отметките в таблица 1, "
+    "Частите на „{name}“ стават отделни елементи (отворените краища остават отворени - сложете отметките в таблицата с кофражни елементи, "
     "ако трябва).":
-        "The parts of “{name}” become separate elements (open ends stay open - tick them in table 1 if needed).",
+        "The parts of “{name}” become separate elements (open ends stay open - tick them in the formwork elements table if needed).",
     "🔗 Част от „{name}“.": "🔗 Part of “{name}”.",
     "Ctrl + клик - избор на няколко елемента за „🔗 Обедини“.": "Ctrl + click - select several elements to “🔗 Combine”.",
     "Избрани {n} - „🔗 Обедини“ вдясно ги обединява (Ctrl + клик - добави / махни).":
         "{n} selected - “🔗 Combine” on the right combines them (Ctrl + click - add / remove).",
     "🔗 Обединен елемент {name}": "🔗 Combined element {name}",
+    # „Качен чертеж“, името на обединения елемент, страните му (потребителят, 30.11.2026)
+    "☁️ в Google Drive с проекта": "☁️ in Google Drive with the project",
+    "⚠️ само докато страницата е отворена (не е запазен с проекта)":
+        "⚠️ only while the page is open (not saved with the project)",
+    "Чертеж {i}": "Drawing {i}",
+    "качен {date}": "uploaded {date}",
+    "Обединен елемент": "Combined element",
+    "✏️ Име": "✏️ Name",
+    "✏️ Име на обединения елемент": "✏️ Name of the combined element",
+    "Ново име на обединения елемент - цялото, напр. „Асансьорна шахта“.":
+        "A new name for the combined element - the whole name, e.g. “Elevator shaft”.",
+    "Цялото име се сменя - напр. „Асансьорна шахта“ вместо „Обединен елемент Е1“. Излиза така в сметките, PDF, Excel "
+    "и офертата.":
+        "The whole name is changed - e.g. “Elevator shaft” instead of “Combined element E1”. It is shown like this in "
+        "the bill of quantities, PDF, Excel and the offer.",
+    "Цялото име се сменя - напр. „Асансьорна шахта“ вместо „Обединен елемент Е1“. Важи след „💾 Запази и Изчисли“.":
+        "The whole name is changed - e.g. “Elevator shaft” instead of “Combined element E1”. Applies after "
+        "“💾 Save and Calculate”.",
+    "💾 Запази": "💾 Save",
+    "Името „{name}“ вече е заето - обединеният елемент остава „{old}“.":
+        "The name “{name}” is already used - the combined element stays “{old}”.",
+    "Страни (както в PDF-а и прегледа)": "Sides (as in the PDF and the preview)",
+    "Страна": "Side",
+    "страна": "side",
+    "Дължина на кофража (см)": "Formwork length (cm)",
+    "Част": "Part",
+    "(обща страна)": "(shared side)",
+    "Сменя се с": "Changed with",
+    "ляво": "left",
+    "дясно": "right",
+    "среда": "middle",
+    "Страните не могат да се покажат - проверете размерите ({error}).":
+        "The sides cannot be shown - check the dimensions ({error}).",
+    "Дължините се сменят в таблицата на частите отгоре. Обща страна (две части по една линия) - от дължините на "
+    "двете части.":
+        "The lengths are changed in the parts table above. A shared side (two parts on one line) - from the lengths of "
+        "both parts.",
 }
 
 # Инструкцията за ръчно въвеждане (таб 1)
