@@ -15,6 +15,8 @@ stock_layout (отметката „Редене според складоват
 Чертежите на проекта (потребителят, 30.11.2026): project["drawings"] = {име на чертежа: {file_id, file_name, type,
 size, uploaded, notes, places}}; в архива - лист „Чертежи“ (един ред = чертеж), самият файл - в Google Drive на
 потребителя, папка „TEKO Чертежи“, през негов Apps Script (AppsScriptDrive, use_drive). Без скрипт - само в сесията.
+Местата в 3D плана (30.11.2026): project["floor"] = {име на чертежа: {id на броя: {x, y, rot, mir}}} - само
+нагласените (преместени с мишката, след промяна от плана); в архива - лист „3D план“ (един ред = чертеж).
 """
 import base64
 import json
@@ -74,7 +76,7 @@ def _now(now):
 
 
 def new_project(store, name, client="", project_date=None, std_height_cm=270, elements=None, now=None,
-                stock_layout=False, corrections=None, drawings=None):
+                stock_layout=False, corrections=None, drawings=None, floor=None):
     """Създава празен проект и връща неговото id."""
     stamp = _now(now)
     pid = uuid.uuid4().hex
@@ -90,11 +92,14 @@ def new_project(store, name, client="", project_date=None, std_height_cm=270, el
         "stock_layout": bool(stock_layout),
         "corrections": dict(corrections or {}),
         "drawings": {name: dict(info) for name, info in (drawings or {}).items()},
+        "floor": {name: dict(places) for name, places in (floor or {}).items()},
     }
     if _archive is not None:
         _archive.write_project(store[pid], with_elements=True)
         if store[pid]["drawings"]:
             _archive.write_drawings(pid, drawing_rows(store[pid]["drawings"]))
+        if store[pid]["floor"]:
+            _archive.write_floor(pid, floor_rows(store[pid]["floor"], stamp))
     return pid
 
 
@@ -156,7 +161,7 @@ def duplicate_project(store, pid, now=None):
     return new_project(store, src["name"] + COPY_SUFFIX, src["client"], src["date"],
                        src["std_height_cm"], src["elements"], now=now,
                        stock_layout=src.get("stock_layout", False), corrections=src.get("corrections"),
-                       drawings=src.get("drawings"))
+                       drawings=src.get("drawings"), floor=src.get("floor"))
 
 
 def delete_project(store, pid):
@@ -192,23 +197,93 @@ def save_drawing(store, pid, name, file_name, file_type, data, notes=None, place
     return True
 
 
-def rename_drawing(store, pid, old_name, new_name):
-    """Чертежът сменя името си и в листа „Чертежи“ (файлът в Drive остава)."""
-    drawings = store[pid].get("drawings") or {}
-    if old_name not in drawings or new_name in drawings:
-        return
-    drawings[new_name] = drawings.pop(old_name)
-    if _archive is not None:
-        _archive.write_drawings(pid, drawing_rows(drawings))
+def rename_drawing(store, pid, old_name, new_name, now=None):
+    """Чертежът сменя името си и в листовете „Чертежи“ и „3D план“ (файлът в Drive остава)."""
+    project = store[pid]
+    drawings = project.setdefault("drawings", {})
+    if old_name in drawings and new_name not in drawings:
+        drawings[new_name] = drawings.pop(old_name)
+        if _archive is not None:
+            _archive.write_drawings(pid, drawing_rows(drawings))
+    floor = project.setdefault("floor", {})
+    if old_name in floor and new_name not in floor:
+        floor[new_name] = floor.pop(old_name)
+        if _archive is not None:
+            _archive.write_floor(pid, floor_rows(floor, _now(now)))
 
 
-def remove_drawing(store, pid, name):
-    """Изтрит чертеж: редът в „Чертежи“ се маха, файлът - в кошчето на Drive, ако друг проект не го ползва."""
-    info = (store[pid].get("drawings") or {}).pop(name, None)
+def remove_drawing(store, pid, name, now=None):
+    """
+    Изтрит чертеж (и ръчна таблица - name ""): редовете в „Чертежи“ и „3D план“ се махат, файлът - в кошчето на
+    Drive, ако друг проект не го ползва.
+    """
+    project = store[pid]
+    if project.setdefault("floor", {}).pop(name, None) is not None and _archive is not None:
+        _archive.write_floor(pid, floor_rows(project["floor"], _now(now)))
+    info = project.setdefault("drawings", {}).pop(name, None)
     if info is None or _archive is None:
         return
-    _archive.write_drawings(pid, drawing_rows(store[pid]["drawings"]))
+    _archive.write_drawings(pid, drawing_rows(project["drawings"]))
     _trash_if_unused(info["file_id"])
+
+
+def save_floor_positions(store, pid, drawing, positions, now=None):
+    """
+    Местата в 3D плана на един чертеж ({id на броя: {x, y, rot, mir}}; празно - няма нагласени) - в проекта и в
+    лист „3D план“, само при промяна. False - твърде много за една клетка (пазят се само в сесията).
+    """
+    project = store[pid]
+    floor = project.setdefault("floor", {})
+    clean = {key: _floor_pos(pos) for key, pos in positions.items()}
+    if clean == floor.get(drawing, {}):
+        return True
+    text = _floor_cell(clean)
+    if clean and not text:
+        return False
+    if clean:
+        floor[drawing] = clean
+    else:
+        floor.pop(drawing, None)
+    if _archive is not None:
+        _archive.write_floor_drawing(pid, drawing, text, _now(now))
+    return True
+
+
+def _floor_pos(pos):
+    return {"x": round(float(pos.get("x", 0) or 0), 1), "y": round(float(pos.get("y", 0) or 0), 1),
+            "rot": round(float(pos.get("rot", 0) or 0), 1), "mir": bool(pos.get("mir"))}
+
+
+def _floor_cell(places):
+    """Местата -> JSON {id: [x, y, rot, mir]}; над CELL_MAX знака - "" (не се събира в клетка)."""
+    if not places:
+        return ""
+    text = json.dumps({key: [p["x"], p["y"], p["rot"], int(p["mir"])] for key, p in places.items()},
+                      ensure_ascii=False, separators=(",", ":"))
+    return text if len(text) <= CELL_MAX else ""
+
+
+def _floor_from_cell(value):
+    data = _parse_json(value, {})
+    places = {}
+    if isinstance(data, dict):
+        for key, item in data.items():
+            try:
+                x, y, rot, mir = item
+                places[str(key)] = _floor_pos({"x": x, "y": y, "rot": rot, "mir": mir})
+            except (TypeError, ValueError):
+                continue
+    return places
+
+
+def floor_rows(floor, stamp):
+    """Местата на проекта -> редове за лист „3D план“ (без project_id и Ред №)."""
+    rows = []
+    for name, places in floor.items():
+        text = _floor_cell(places)
+        if text:
+            rows.append([name, text, stamp.isoformat(timespec="seconds")])
+    return rows
 
 
 def load_drawing_file(info):
@@ -408,14 +483,18 @@ PRICES_HEADER = ["Ред №"] + PRICE_COLUMNS + ["Последна промян
 DRAWINGS_SHEET = "Чертежи"
 DRAWINGS_HEADER = ["project_id", "Ред №", "Чертеж", "Файл в Drive", "Име на файла", "Тип", "Размер (байта)",
                    "Качен", "Забележки", "Места"]
+# Местата в 3D плана (потребителят, 30.11.2026) - един ред = чертеж на проект ("" - въведените ръчно)
+FLOOR_SHEET = "3D план"
+FLOOR_HEADER = ["project_id", "Ред №", "Чертеж", "Места", "Последна промяна"]
 
 
 class GoogleSheetsArchive:
     """
-    Таблица „TEKO Проекти“ с шест листа: „Проекти“ (един ред = проект), „Елементи“
+    Таблица „TEKO Проекти“ със седем листа: „Проекти“ (един ред = проект), „Елементи“
     (един ред = елемент, с project_id), „Наличност“ (складовата наличност, обща за всички проекти),
     „Наличност - история“ (предишните наличности - резервно копие при всеки запис), „Цени“ (единичните цени
-    за „Кол. сметка“ в Excel) и „Чертежи“ (един ред = чертеж на проект, файлът - в Drive).
+    за „Кол. сметка“ в Excel), „Чертежи“ (един ред = чертеж на проект, файлът - в Drive) и „3D план“ (местата
+    на елементите, един ред = чертеж на проект).
     Листовете и заглавията се създават при първото пускане.
     spreadsheet е gspread.Spreadsheet (или същият интерфейс в тестовете).
     """
@@ -427,6 +506,7 @@ class GoogleSheetsArchive:
         self.stock_history = self._sheet(spreadsheet, STOCK_HISTORY_SHEET, STOCK_HISTORY_HEADER)
         self.prices = self._sheet(spreadsheet, PRICES_SHEET, PRICES_HEADER)
         self.drawings = self._sheet(spreadsheet, DRAWINGS_SHEET, DRAWINGS_HEADER)
+        self.floor = self._sheet(spreadsheet, FLOOR_SHEET, FLOOR_HEADER)
 
     @staticmethod
     def _sheet(spreadsheet, title, header):
@@ -456,6 +536,12 @@ class GoogleSheetsArchive:
         for row in self._values(self.drawings):
             row = list(row) + [""] * (len(DRAWINGS_HEADER) - len(row))
             drawings_by_project.setdefault(row[0], []).append(row)
+        floor_by_project = {}
+        for row in self._values(self.floor):
+            row = list(row) + [""] * (len(FLOOR_HEADER) - len(row))
+            places = _floor_from_cell(row[3])
+            if places:
+                floor_by_project.setdefault(row[0], {})[str(row[2])] = places
         store = {}
         for row in self._values(self.projects):
             row = list(row) + [""] * (len(PROJECT_HEADER) - len(row))
@@ -474,6 +560,7 @@ class GoogleSheetsArchive:
                 "corrections": _parse_corrections(corrections),
                 "drawings": _drawings_from_rows(
                     [r[2:len(DRAWINGS_HEADER)] for r in sorted(drawings_by_project.get(pid, []), key=lambda r: r[1])]),
+                "floor": floor_by_project.get(pid, {}),
             }
         return store
 
@@ -503,6 +590,26 @@ class GoogleSheetsArchive:
     def write_drawings(self, pid, rows):
         """Чертежите на проекта - наново (редовете от drawing_rows)."""
         self._replace_project_rows(self.drawings, pid, rows)
+
+    def write_floor(self, pid, rows):
+        """Местата в 3D плана на всички чертежи на проекта - наново (редовете от floor_rows)."""
+        self._replace_project_rows(self.floor, pid, rows)
+
+    def write_floor_drawing(self, pid, drawing, text, modified):
+        """Местата на един чертеж - само неговият ред (при всяко преместване); празно - редът се маха."""
+        rows = self.floor.get_all_values()
+        number = next((i + 1 for i, r in enumerate(rows) if i > 0 and r and r[0] == pid
+                       and (r[2] if len(r) > 2 else "") == drawing), None)
+        if not text:
+            if number is not None:
+                self.floor.delete_rows(number, number)
+            return
+        stamp = modified.isoformat(timespec="seconds")
+        if number is not None:
+            self.floor.update(values=[[text, stamp]], range_name=f"D{number}", value_input_option="RAW")
+        else:
+            order = 1 + sum(1 for r in rows[1:] if r and r[0] == pid)
+            self.floor.append_rows([[pid, order, drawing, text, stamp]], value_input_option="RAW")
 
     def drawing_file_used(self, file_id):
         """Файлът в Drive е на някой чертеж (и на изтрит проект)."""
