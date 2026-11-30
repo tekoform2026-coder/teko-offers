@@ -81,7 +81,7 @@ def dt_item(text):
 
 def dt_face(name):
     """Име на страна („A1 ляво“, „A1 дясно“, „Край 1“) на езика на документа."""
-    return " ".join(dt(w) if w in ("ляво", "дясно", "Край") else w for w in str(name).split())
+    return " ".join(dt(w) if w in ("ляво", "дясно", "среда", "Край") else w for w in str(name).split())
 
 
 # Думите в имената на артикулите (по реда на проверка): en, de, fr, es, el, hr, ro, pl, uk, ru, sr, tr
@@ -157,6 +157,8 @@ TR = {
              "лево", "sol"),
     "дясно": ("right", "rechts", "droite", "derecha", "δεξιά", "desno", "dreapta", "prawa", "праворуч", "справа",
               "десно", "sağ"),
+    "среда": ("middle", "Mitte", "milieu", "centro", "μέση", "sredina", "mijloc", "środek", "посередині",
+              "посередине", "средина", "orta"),
     "Край": ("End", "Ende", "Extrémité", "Extremo", "Άκρο", "Kraj", "Capăt", "Koniec", "Торець", "Торец", "Крај", "Uç"),
     "ребро на {l3}{unit} от левия край": (
         "stem at {l3}{unit} from the left end", "Steg bei {l3}{unit} vom linken Ende",
