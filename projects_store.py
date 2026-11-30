@@ -11,9 +11,15 @@ stock_layout (отметката „Редене според складоват
 Складовата наличност (таб 6) е обща за всички проекти: load_stock() / save_stock(), в архива - лист „Наличност“;
 при всеки запис предишната наличност се добавя в лист „Наличност - история“ (резервно копие).
 Единичните цени (за „Кол. сметка“ в Excel) са общи: load_prices() / save_prices(), в архива - лист „Цени“.
+
+Чертежите на проекта (потребителят, 30.11.2026): project["drawings"] = {име на чертежа: {file_id, file_name, type,
+size, uploaded, notes, places}}; в архива - лист „Чертежи“ (един ред = чертеж), самият файл - в Google Drive на
+потребителя, папка „TEKO Чертежи“, през негов Apps Script (AppsScriptDrive, use_drive). Без скрипт - само в сесията.
 """
+import base64
 import json
 import math
+import urllib.request
 import uuid
 from datetime import date, datetime
 
@@ -30,6 +36,7 @@ ELEMENT_COLUMNS = ["type", "name", "count", "thickness_cm", "l1_cm", "l2_cm", "l
                    "thickness1_cm", "thickness2_cm", "thickness3_cm", "drawing", "group", "group_pos"]
 
 _archive = None
+_drive = None
 
 
 def use_archive(archive):
@@ -40,6 +47,17 @@ def use_archive(archive):
 
 def has_archive():
     return _archive is not None
+
+
+def use_drive(drive):
+    """Задава мястото за файловете на чертежите (AppsScriptDrive); None - файловете само в сесията."""
+    global _drive
+    _drive = drive
+
+
+def has_drive():
+    """Файловете на чертежите се пазят - има и архив (лист „Чертежи“), и Drive."""
+    return _drive is not None and _archive is not None
 
 
 def refresh(store):
@@ -56,7 +74,7 @@ def _now(now):
 
 
 def new_project(store, name, client="", project_date=None, std_height_cm=270, elements=None, now=None,
-                stock_layout=False, corrections=None):
+                stock_layout=False, corrections=None, drawings=None):
     """Създава празен проект и връща неговото id."""
     stamp = _now(now)
     pid = uuid.uuid4().hex
@@ -71,9 +89,12 @@ def new_project(store, name, client="", project_date=None, std_height_cm=270, el
         "std_height_cm": std_height_cm,
         "stock_layout": bool(stock_layout),
         "corrections": dict(corrections or {}),
+        "drawings": {name: dict(info) for name, info in (drawings or {}).items()},
     }
     if _archive is not None:
         _archive.write_project(store[pid], with_elements=True)
+        if store[pid]["drawings"]:
+            _archive.write_drawings(pid, drawing_rows(store[pid]["drawings"]))
     return pid
 
 
@@ -129,18 +150,81 @@ def rename_project(store, pid, name, client, project_date, now=None):
 
 
 def duplicate_project(store, pid, now=None):
-    """Копие на проекта с „(копие)“ в името; таблицата е отделна, не обща с оригинала."""
+    """Копие на проекта с „(копие)“ в името; таблицата е отделна, не обща с оригинала. Чертежите сочат към
+    същите файлове в Drive (без копие)."""
     src = store[pid]
     return new_project(store, src["name"] + COPY_SUFFIX, src["client"], src["date"],
                        src["std_height_cm"], src["elements"], now=now,
-                       stock_layout=src.get("stock_layout", False), corrections=src.get("corrections"))
+                       stock_layout=src.get("stock_layout", False), corrections=src.get("corrections"),
+                       drawings=src.get("drawings"))
 
 
 def delete_project(store, pid):
-    """Изтриване с кошче: в архива проектът се отбелязва „Изтрит“ и остава в таблицата."""
+    """Изтриване с кошче: в архива проектът се отбелязва „Изтрит“ и остава в таблицата (и файловете на
+    чертежите му - в Drive)."""
     project = store.pop(pid, None)
     if project is not None and _archive is not None:
         _archive.mark_deleted(pid)
+
+
+# ==========================================
+# Чертежите на проекта (30.11.2026)
+# ==========================================
+DRIVE_MAX_MB = 35   # през Apps Script файлът отива като base64 в JSON (до ~50 MB заявка)
+
+
+def save_drawing(store, pid, name, file_name, file_type, data, notes=None, places=None, now=None):
+    """
+    Качва файла на чертежа в Drive и го записва в проекта (лист „Чертежи“); стар файл със същото име на чертеж
+    отива в кошчето на Drive, ако друг проект не го ползва. Без Drive или над DRIVE_MAX_MB - нищо (False).
+    """
+    if not has_drive() or len(data) > DRIVE_MAX_MB * 1024 * 1024:
+        return False
+    project = store[pid]
+    file_id = _drive.upload(file_name, file_type, data)
+    drawings = project.setdefault("drawings", {})
+    old = drawings.get(name)
+    drawings[name] = {"file_id": file_id, "file_name": file_name, "type": file_type, "size": len(data),
+                      "uploaded": _now(now), "notes": list(notes or []), "places": places}
+    _archive.write_drawings(pid, drawing_rows(drawings))
+    if old:
+        _trash_if_unused(old["file_id"])
+    return True
+
+
+def rename_drawing(store, pid, old_name, new_name):
+    """Чертежът сменя името си и в листа „Чертежи“ (файлът в Drive остава)."""
+    drawings = store[pid].get("drawings") or {}
+    if old_name not in drawings or new_name in drawings:
+        return
+    drawings[new_name] = drawings.pop(old_name)
+    if _archive is not None:
+        _archive.write_drawings(pid, drawing_rows(drawings))
+
+
+def remove_drawing(store, pid, name):
+    """Изтрит чертеж: редът в „Чертежи“ се маха, файлът - в кошчето на Drive, ако друг проект не го ползва."""
+    info = (store[pid].get("drawings") or {}).pop(name, None)
+    if info is None or _archive is None:
+        return
+    _archive.write_drawings(pid, drawing_rows(store[pid]["drawings"]))
+    _trash_if_unused(info["file_id"])
+
+
+def load_drawing_file(info):
+    """Файлът на чертежа от Drive: {name, type, data}; None - няма Drive или файлът липсва."""
+    if _drive is None or not info.get("file_id"):
+        return None
+    return _drive.download(info["file_id"])
+
+
+def _trash_if_unused(file_id):
+    """В кошчето на Drive - само ако никой проект (и изтритите - може да се върнат) не го ползва."""
+    if _drive is not None and file_id and not _archive.drawing_file_used(file_id):
+        try:
+            _drive.trash(file_id)
+        except Exception:  # noqa: BLE001 - остава в Drive, не пречи
+            pass
 
 
 def load_stock():
@@ -227,6 +311,48 @@ def _elements_from_rows(rows):
     return pd.DataFrame(records, columns=ELEMENT_COLUMNS)
 
 
+CELL_MAX = 49000   # клетка в Google Sheets - до 50 000 знака
+
+
+def _json_cell(value):
+    """JSON в клетка; по-дълъг от CELL_MAX - празно (забележките - колкото се съберат)."""
+    if not value:
+        return ""
+    if isinstance(value, list) and value and all(isinstance(v, str) for v in value):
+        while value and len(json.dumps(value, ensure_ascii=False)) > CELL_MAX:
+            value = value[:-1]
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return text if len(text) <= CELL_MAX else ""
+
+
+def _parse_json(value, default):
+    try:
+        return json.loads(value) if str(value).strip() else default
+    except (TypeError, ValueError):
+        return default
+
+
+def drawing_rows(drawings):
+    """Чертежите на проекта -> редове за лист „Чертежи“ (без project_id и Ред №)."""
+    return [[name, info["file_id"], info["file_name"], info["type"], info["size"],
+             info["uploaded"].isoformat(timespec="seconds") if info.get("uploaded") else "",
+             _json_cell(info.get("notes")),
+             _json_cell(info.get("places"))]
+            for name, info in drawings.items()]
+
+
+def _drawings_from_rows(rows):
+    drawings = {}
+    for name, file_id, file_name, file_type, size, uploaded, notes, places in rows:
+        if not str(name).strip() or not str(file_id).strip():
+            continue
+        drawings[str(name)] = {"file_id": str(file_id), "file_name": str(file_name), "type": str(file_type),
+                               "size": int(size) if size != "" else 0,
+                               "uploaded": _parse_datetime(uploaded) if uploaded != "" else None,
+                               "notes": _parse_json(notes, []), "places": _parse_json(places, None)}
+    return drawings
+
+
 def _parse_corrections(value):
     """Колоната „Корекции“ (JSON): {код: [брой, изчислен]}; празна или повредена - без корекции."""
     try:
@@ -278,14 +404,18 @@ STOCK_HISTORY_HEADER = ["Заменена на"] + STOCK_HEADER
 PRICES_SHEET = "Цени"
 PRICE_COLUMNS = ["Елемент", "Ед. цена"]
 PRICES_HEADER = ["Ред №"] + PRICE_COLUMNS + ["Последна промяна"]
+# Чертежите на проектите (потребителят, 30.11.2026) - файлът е в Drive, тук - ID-то му, забележките на AI и местата
+DRAWINGS_SHEET = "Чертежи"
+DRAWINGS_HEADER = ["project_id", "Ред №", "Чертеж", "Файл в Drive", "Име на файла", "Тип", "Размер (байта)",
+                   "Качен", "Забележки", "Места"]
 
 
 class GoogleSheetsArchive:
     """
-    Таблица „TEKO Проекти“ с пет листа: „Проекти“ (един ред = проект), „Елементи“
+    Таблица „TEKO Проекти“ с шест листа: „Проекти“ (един ред = проект), „Елементи“
     (един ред = елемент, с project_id), „Наличност“ (складовата наличност, обща за всички проекти),
-    „Наличност - история“ (предишните наличности - резервно копие при всеки запис) и „Цени“ (единичните цени
-    за „Кол. сметка“ в Excel).
+    „Наличност - история“ (предишните наличности - резервно копие при всеки запис), „Цени“ (единичните цени
+    за „Кол. сметка“ в Excel) и „Чертежи“ (един ред = чертеж на проект, файлът - в Drive).
     Листовете и заглавията се създават при първото пускане.
     spreadsheet е gspread.Spreadsheet (или същият интерфейс в тестовете).
     """
@@ -296,6 +426,7 @@ class GoogleSheetsArchive:
         self.stock = self._sheet(spreadsheet, STOCK_SHEET, STOCK_HEADER)
         self.stock_history = self._sheet(spreadsheet, STOCK_HISTORY_SHEET, STOCK_HISTORY_HEADER)
         self.prices = self._sheet(spreadsheet, PRICES_SHEET, PRICES_HEADER)
+        self.drawings = self._sheet(spreadsheet, DRAWINGS_SHEET, DRAWINGS_HEADER)
 
     @staticmethod
     def _sheet(spreadsheet, title, header):
@@ -321,6 +452,10 @@ class GoogleSheetsArchive:
         for row in self._values(self.elements):
             row = list(row) + [""] * (len(ELEMENT_HEADER) - len(row))
             by_project.setdefault(row[0], []).append(row)
+        drawings_by_project = {}
+        for row in self._values(self.drawings):
+            row = list(row) + [""] * (len(DRAWINGS_HEADER) - len(row))
+            drawings_by_project.setdefault(row[0], []).append(row)
         store = {}
         for row in self._values(self.projects):
             row = list(row) + [""] * (len(PROJECT_HEADER) - len(row))
@@ -337,6 +472,8 @@ class GoogleSheetsArchive:
                 "std_height_cm": int(height) if height != "" else 270,
                 "stock_layout": str(by_stock).strip().lower() == STOCK_LAYOUT_MARK,
                 "corrections": _parse_corrections(corrections),
+                "drawings": _drawings_from_rows(
+                    [r[2:len(DRAWINGS_HEADER)] for r in sorted(drawings_by_project.get(pid, []), key=lambda r: r[1])]),
             }
         return store
 
@@ -361,8 +498,21 @@ class GoogleSheetsArchive:
             self._write_elements(project["id"], element_rows(project["elements"]))
 
     def _write_elements(self, pid, rows):
+        self._replace_project_rows(self.elements, pid, rows)
+
+    def write_drawings(self, pid, rows):
+        """Чертежите на проекта - наново (редовете от drawing_rows)."""
+        self._replace_project_rows(self.drawings, pid, rows)
+
+    def drawing_file_used(self, file_id):
+        """Файлът в Drive е на някой чертеж (и на изтрит проект)."""
+        column = DRAWINGS_HEADER.index("Файл в Drive") + 1
+        return file_id in self.drawings.col_values(column)[1:]
+
+    @staticmethod
+    def _replace_project_rows(ws, pid, rows):
         """Старите редове на проекта се трият (те са един до друг), новите се добавят в края."""
-        ids = self.elements.col_values(1)
+        ids = ws.col_values(1)
         numbers = [i + 1 for i, value in enumerate(ids) if i > 0 and value == pid]
         # отзад напред, за да не се местят номерата на още неизтритите
         blocks = []
@@ -372,10 +522,9 @@ class GoogleSheetsArchive:
             else:
                 blocks.append([n, n])
         for start, end in reversed(blocks):
-            self.elements.delete_rows(start, end)
+            ws.delete_rows(start, end)
         if rows:
-            self.elements.append_rows([[pid, i + 1] + row for i, row in enumerate(rows)],
-                                      value_input_option="RAW")
+            ws.append_rows([[pid, i + 1] + row for i, row in enumerate(rows)], value_input_option="RAW")
 
     def mark_deleted(self, pid):
         number = self._project_row_number(pid)
@@ -432,6 +581,37 @@ class GoogleSheetsArchive:
                   for i, row in enumerate(rows)]
         if values:
             self.prices.append_rows(values, value_input_option="RAW")
+
+
+class AppsScriptDrive:
+    """
+    Файловете на чертежите в Google Drive на потребителя - през негов Apps Script (web app „Execute as: Me“),
+    защитен с ключ (TEKO_KEY в Script properties). Скриптът пази файловете в папка „TEKO Чертежи“ и връща / трие
+    само тях. Service account-ът няма място в Drive при обикновен Gmail - затова скрипт (30.11.2026).
+    """
+
+    def __init__(self, url, key, timeout=300):
+        self.url, self.key, self.timeout = url, key, timeout
+
+    def _call(self, action, **fields):
+        body = json.dumps({"key": self.key, "action": action, **fields}).encode()
+        request = urllib.request.Request(self.url, data=body, headers={"Content-Type": "application/json"})
+        # скриптът отговаря с пренасочване към googleusercontent.com - urllib го следва с GET
+        with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            answer = json.loads(response.read().decode())
+        if not answer.get("ok"):
+            raise RuntimeError(f"Drive: {answer.get('error')}")
+        return answer
+
+    def upload(self, name, file_type, data):
+        return self._call("upload", name=name, type=file_type, data=base64.b64encode(data).decode())["id"]
+
+    def download(self, file_id):
+        answer = self._call("download", id=file_id)
+        return {"name": answer["name"], "type": answer["type"], "data": base64.b64decode(answer["data"])}
+
+    def trash(self, file_id):
+        self._call("trash", id=file_id)
 
 
 def connect_google_sheets(service_account_info, sheet_id):
