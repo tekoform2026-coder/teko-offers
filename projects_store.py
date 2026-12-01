@@ -6,7 +6,8 @@ use_archive) всяка промяна се записва и в таблица�
 Без архив (напр. в тестовете или без ключ в secrets) проектите се губят при презареждане.
 Проект: id, name, client, date, created, modified, elements (таблицата с елементите), std_height_cm,
 stock_layout (отметката „Редене според складовата наличност“), corrections (корекциите на бройките в таб 3:
-{код: [коригиран брой, изчислен брой при корекцията]}; 26.11.2026).
+{код: [коригиран брой, изчислен брой при корекцията]}; 26.11.2026), takt (тактовото редене: {"count", "tol",
+"use", "pins"}; 01.12.2026 - в архива колона „Тактове“, JSON).
 
 Складовата наличност (таб 6) е обща за всички проекти: load_stock() / save_stock(), в архива - лист „Наличност“;
 при всеки запис предишната наличност се добавя в лист „Наличност - история“ (резервно копие).
@@ -76,7 +77,7 @@ def _now(now):
 
 
 def new_project(store, name, client="", project_date=None, std_height_cm=270, elements=None, now=None,
-                stock_layout=False, corrections=None, drawings=None, floor=None):
+                stock_layout=False, corrections=None, drawings=None, floor=None, takt=None):
     """Създава празен проект и връща неговото id."""
     stamp = _now(now)
     pid = uuid.uuid4().hex
@@ -91,6 +92,7 @@ def new_project(store, name, client="", project_date=None, std_height_cm=270, el
         "std_height_cm": std_height_cm,
         "stock_layout": bool(stock_layout),
         "corrections": dict(corrections or {}),
+        "takt": dict(takt or {}),
         "drawings": {name: dict(info) for name, info in (drawings or {}).items()},
         "floor": {name: dict(places) for name, places in (floor or {}).items()},
     }
@@ -112,9 +114,10 @@ def get_project(store, pid):
     return store.get(pid)
 
 
-def save_project(store, pid, elements=None, std_height_cm=None, now=None, stock_layout=None, corrections=None):
+def save_project(store, pid, elements=None, std_height_cm=None, now=None, stock_layout=None, corrections=None,
+                 takt=None):
     """
-    Записва таблицата, височината, редене по склада и корекциите на бройките (таб 3) в проекта;
+    Записва таблицата, височината, редене по склада, корекциите на бройките (таб 3) и тактовото редене в проекта;
     „Последна промяна“ се мени само ако има промяна.
     """
     project = store[pid]
@@ -132,6 +135,9 @@ def save_project(store, pid, elements=None, std_height_cm=None, now=None, stock_
         changed = True
     if corrections is not None and dict(corrections) != project.get("corrections", {}):
         project["corrections"] = dict(corrections)
+        changed = True
+    if takt is not None and dict(takt) != project.get("takt", {}):
+        project["takt"] = dict(takt)
         changed = True
     if changed:
         project["modified"] = _now(now)
@@ -161,7 +167,7 @@ def duplicate_project(store, pid, now=None):
     return new_project(store, src["name"] + COPY_SUFFIX, src["client"], src["date"],
                        src["std_height_cm"], src["elements"], now=now,
                        stock_layout=src.get("stock_layout", False), corrections=src.get("corrections"),
-                       drawings=src.get("drawings"), floor=src.get("floor"))
+                       drawings=src.get("drawings"), floor=src.get("floor"), takt=src.get("takt"))
 
 
 def delete_project(store, pid):
@@ -446,6 +452,15 @@ def _parse_corrections(value):
     return result
 
 
+def _parse_takt(value):
+    """Колоната „Тактове“ (JSON): {"count", "tol", "use", "pins": {id: такт}}; празна или повредена - {}."""
+    try:
+        data = json.loads(value) if str(value).strip() else {}
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def _parse_date(value):
     if isinstance(value, (int, float)):   # дата като число на Google (дни от 30.12.1899)
         return (pd.Timestamp("1899-12-30") + pd.Timedelta(days=value)).date()
@@ -464,7 +479,7 @@ def _parse_datetime(value):
 PROJECTS_SHEET = "Проекти"
 ELEMENTS_SHEET = "Елементи"
 PROJECT_HEADER = ["id", "Име", "Клиент", "Дата", "Създаден", "Последна промяна",
-                  "Стандартна височина", "Изтрит", "Редене по склада", "Корекции"]
+                  "Стандартна височина", "Изтрит", "Редене по склада", "Корекции", "Тактове"]
 ELEMENT_HEADER = ["project_id", "Ред №"] + ELEMENT_COLUMNS
 DELETED_MARK = "да"
 STOCK_LAYOUT_MARK = "да"   # „Редене по склада“ - отметката е включена
@@ -545,7 +560,7 @@ class GoogleSheetsArchive:
         store = {}
         for row in self._values(self.projects):
             row = list(row) + [""] * (len(PROJECT_HEADER) - len(row))
-            pid, name, client, day, created, modified, height, deleted, by_stock, corrections = \
+            pid, name, client, day, created, modified, height, deleted, by_stock, corrections, takt = \
                 row[:len(PROJECT_HEADER)]
             if not pid or str(deleted).strip().lower() == DELETED_MARK:
                 continue
@@ -558,6 +573,7 @@ class GoogleSheetsArchive:
                 "std_height_cm": int(height) if height != "" else 270,
                 "stock_layout": str(by_stock).strip().lower() == STOCK_LAYOUT_MARK,
                 "corrections": _parse_corrections(corrections),
+                "takt": _parse_takt(takt),
                 "drawings": _drawings_from_rows(
                     [r[2:len(DRAWINGS_HEADER)] for r in sorted(drawings_by_project.get(pid, []), key=lambda r: r[1])]),
                 "floor": floor_by_project.get(pid, {}),
@@ -575,7 +591,8 @@ class GoogleSheetsArchive:
                   project["created"].isoformat(timespec="seconds"),
                   project["modified"].isoformat(timespec="seconds"),
                   project["std_height_cm"], "", STOCK_LAYOUT_MARK if project.get("stock_layout") else "",
-                  json.dumps(project["corrections"], ensure_ascii=False) if project.get("corrections") else ""]
+                  json.dumps(project["corrections"], ensure_ascii=False) if project.get("corrections") else "",
+                  json.dumps(project["takt"], ensure_ascii=False) if project.get("takt") else ""]
         number = self._project_row_number(project["id"])
         if number is None:
             self.projects.append_rows([values], value_input_option="RAW")
