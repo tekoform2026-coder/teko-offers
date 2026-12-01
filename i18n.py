@@ -748,6 +748,95 @@ EN = {
     "двете части.":
         "The lengths are changed in the parts table above. A shared side (two parts on one line) - from the lengths of "
         "both parts.",
+    # Корекции и въпроси с AI (30.11.2026)
+    "💬 Корекции и въпроси с AI (Gemini)": "💬 Corrections and questions with AI (Gemini)",
+    "Напишете или кажете, напр. „К16 да е 40 x 40“, „всички стени на чертеж 2 - височина 300“, „изтрий L3“, „колко "
+    "колони има?“. Промените влизат в таблицата само след „✅ Приеми“; разговорът се пази, докато страницата е "
+    "отворена, приетите промени - с проекта.":
+        "Type or say, e.g. \"K16 should be 40 x 40\", \"all walls on drawing 2 - height 300\", \"delete L3\", \"how "
+        "many columns are there?\". The changes go into the table only after \"✅ Accept\"; the conversation is kept "
+        "while the page is open, the accepted changes - with the project.",
+    "Няма Gemini API ключ - въведете го в страничното меню.": "No Gemini API key - enter it in the sidebar.",
+    "Команда или въпрос": "Command or question",
+    "напр. К16 да е 40 x 40": "e.g. K16 should be 40 x 40",
+    "➤ Изпрати": "➤ Send",
+    "🎤 Кажете": "🎤 Speak",
+    "Gemini мисли...": "Gemini is thinking...",
+    "⚠️ Грешка: {error}": "⚠️ Error: {error}",
+    "(не се разбра)": "(not understood)",
+    "Действие, което не може да се приложи: {error}": "An action that cannot be applied: {error}",
+    "Какво": "What",
+    "Беше": "Was",
+    "Става": "Becomes",
+    "Наименование": "Name",
+    "Добавен": "Added",
+    "Изтрит": "Deleted",
+    "✅ Приеми": "✅ Accept",
+    "✖ Откажи": "✖ Reject",
+    "✅ Прието - записано в таблицата и в проекта.": "✅ Accepted - saved in the table and in the project.",
+    "✖ Отказано - таблицата не е променена.": "✖ Rejected - the table is not changed.",
+    "Таблицата е сменена след този отговор - напишете командата отново.":
+        "The table has changed after this answer - write the command again.",
+    "↩ Върни последната приета промяна": "↩ Undo the last accepted change",
+    "↩ Последната приета промяна е върната.": "↩ The last accepted change has been undone.",
+    # Тактово редене (01.12.2026)
+    "🔁 Тактово редене": "🔁 Takt layout",
+    "7. Тактово редене": "7. Takt layout",
+    "Елементите се разпределят в тактове, приблизително еднакви по кофражна площ (в допуска). Панелите и "
+    "аксесоарите се прехвърлят изцяло между тактовете, затова от всеки артикул е нужно най-голямото количество в "
+    "един такт. Програмата търси разпределението с най-малко артикули; всеки брой е отделен елемент, обединеният "
+    "елемент - един.":
+        "The elements are split into takts of about the same formwork area (within the tolerance). Panels and "
+        "accessories move fully between the takts, so of each item the largest quantity in one takt is needed. The "
+        "program looks for the split with the fewest items; each piece is a separate element, a combined element - "
+        "one.",
+    "Брой тактове": "Number of takts",
+    "Допуск по площ (%)": "Area tolerance (%)",
+    "Колко може всеки такт да се различава от средната площ. По-голям допуск - по-малко артикули.":
+        "How much each takt may differ from the average area. Larger tolerance - fewer items.",
+    "Офертата и КСС по тактовете": "Offer and bill of quantities by takts",
+    "„Кол. сметка“ в Excel, общата сметка в PDF, Word офертата и нужното от склада - с бройките при тактовете, а "
+    "не за всичко наведнъж.":
+        "\"Bill of quantities\" in Excel, the total in the PDF, the Word offer and the stock need - with the quantities "
+        "for the takts, not for everything at once.",
+    "Разпределяне по тактове...": "Splitting into takts...",
+    "Артикули при {n} такта": "Items with {n} takts",
+    "Всичко наведнъж": "Everything at once",
+    "Спестени": "Saved",
+    "📄 Офертата, „Кол. сметка“ в Excel, общата сметка в PDF и нужното от склада са по тактовете.":
+        "📄 The offer, \"Bill of quantities\" in Excel, the total in the PDF and the stock need are by takts.",
+    "⚠️ Някои тактове са извън допуска по площ - елементите не могат да се разделят по-равно (напр. един голям "
+    "елемент) или има закрепени. Увеличете допуска или махнете закрепванията.":
+        "⚠️ Some takts are outside the area tolerance - the elements cannot be split more evenly (e.g. one large "
+        "element) or some are pinned. Increase the tolerance or remove the pins.",
+    "📋 Тактове": "📋 Takts",
+    "Такт": "Takt",
+    "Такт {n}": "Takt {n}",
+    "Елементи": "Elements",
+    "Брой елементи": "Number of elements",
+    "Разлика от средното": "Difference from average",
+    "Артикули (бр.)": "Items (pcs)",
+    "📦 Артикули по тактовете": "📦 Items by takts",
+    "Артикул": "Item",
+    "Нужно при тактовете": "Needed with takts",
+    "✋ Разпределение на елементите": "✋ Split of the elements",
+    "Сменете такта на елемент - той се закрепва там (📌), другите се разпределят наново. „↺ Разпредели наново“ "
+    "маха всички закрепвания.":
+        "Change the takt of an element - it gets pinned there (📌), the others are split again. \"↺ Split again\" "
+        "removes all pins.",
+    "Закрепен в този такт": "Pinned in this takt",
+    "💾 Запази разпределението": "💾 Save the split",
+    "💾 Запази настройките": "💾 Save the settings",
+    "↺ Разпредели наново": "↺ Split again",
+    "Закрепени единици": "Pinned units",
+    "Напишете или кажете, напр. „К5 и К7 в такт 2“, „3 такта“, „допуск 15 %“, „разпредели наново“, „колко "
+    "вертикализатора спестяваме?“. Промените влизат само след „✅ Приеми“; разговорът се пази, докато страницата е "
+    "отворена, приетите промени - с проекта.":
+        "Type or say, e.g. \"K5 and K7 in takt 2\", \"3 takts\", \"tolerance 15 %\", \"split again\", \"how many "
+        "props do we save?\". The changes apply only after \"✅ Accept\"; the conversation is kept while the page is "
+        "open, the accepted changes - with the project.",
+    "напр. К5 в такт 2": "e.g. K5 in takt 2",
+    "„{op}“ - само в раздела „Тактово редене“": "\"{op}\" - only in the \"Takt layout\" section",
 }
 
 # Инструкцията за ръчно въвеждане (таб 1)
