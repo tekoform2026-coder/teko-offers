@@ -697,7 +697,7 @@ def _palette_sheet(wb):
 # ==========================================
 # ГЛАВНА ФУНКЦИЯ
 # ==========================================
-def generate_excel(elements, stock=None, prices=None, corrections=None):
+def generate_excel(elements, stock=None, prices=None, corrections=None, totals=None):
     """
     elements: [{"name", "count", "layout", "bom"}] - bom е сметката на елемента, умножена по броя.
     stock: {наименование в КСС: наличност} от таб 6 - колона „Наличност в склада“ (без него - празна).
@@ -705,6 +705,8 @@ def generate_excel(elements, stock=None, prices=None, corrections=None):
     corrections: {код от сметката: коригиран брой} - корекциите в таб 3 (26.11.2026): в „Кол. сметка“ клетката
     „Кол.“ е коригираният брой (число, не формула; изтритият - празен); в КСС на листовете на елементите - празно
     (чертежите не се пипат). Без обяснения - файлът е за клиента (потребителят, 26.11.2026).
+    totals: {код: брой} - общите бройки при тактово редене (01.12.2026): в „Кол. сметка“ - число вместо сбора от
+    листовете; листовете на елементите остават (корекциите са върху тях).
     Връща BytesIO с .xlsx.
     """
     wb = Workbook()
@@ -716,9 +718,11 @@ def generate_excel(elements, stock=None, prices=None, corrections=None):
         for code, qty in element["bom"].items():
             bom[code] = bom.get(code, 0) + qty
     calc = dict(kss_rows(bom))
-    wanted = dict(kss_rows({**bom, **(corrections or {})}))
+    wanted = dict(kss_rows({**bom, **(totals or {}), **(corrections or {})}))
     touched = {_KSS_NAME_BY_CODE.get(code, code) for code in corrections or {}}
     touched = {name for name in touched if wanted.get(name, 0) != calc.get(name, 0)}
+    by_takt = {_KSS_NAME_BY_CODE.get(code, code) for code in totals or {}}
+    by_takt = {name for name in by_takt if wanted.get(name, 0) != calc.get(name, 0)} - touched
 
     element_refs = []
     extra = []
@@ -730,7 +734,7 @@ def generate_excel(elements, stock=None, prices=None, corrections=None):
     extra += [n for n in sorted(touched) if n not in known and n not in extra]
 
     def formula(name):
-        if name in touched:
+        if name in touched or name in by_takt:
             return wanted.get(name, 0)
         sources = [f"'{sheet}'!{refs[name]}" for sheet, refs in element_refs if name in refs]
         return f"=SUM({','.join(sources)})" if sources else None
