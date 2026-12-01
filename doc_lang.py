@@ -298,6 +298,20 @@ TR = {
     # Excel
     "Кол. сметка": ("Bill of quantities", "Massenauszug", "Métré", "Mediciones", "Προμέτρηση", "Troškovnik",
                     "Antemăsurătoare", "Przedmiar", "Відомість обсягів", "Ведомость объёмов", "Предмер", "Metraj"),
+    # тактово редене в офертата (01.12.2026)
+    "Кофраж за {n} такта": ("Formwork for {n} cycles", "Schalung für {n} Takte", "Coffrage pour {n} phases",
+                            "Encofrado para {n} fases", "Ξυλότυπος για {n} φάσεις", "Oplata za {n} taktova",
+                            "Cofraj pentru {n} etape", "Deskowanie na {n} takty", "Опалубка на {n} такти",
+                            "Опалубка на {n} захваток", "Оплата за {n} такта", "{n} takt için kalıp"),
+    "Такт {n}": ("Cycle {n}", "Takt {n}", "Phase {n}", "Fase {n}", "Φάση {n}", "Takt {n}", "Etapa {n}", "Takt {n}",
+                 "Такт {n}", "Захватка {n}", "Такт {n}", "Takt {n}"),
+    "най-голямото количество от всеки панел в един такт":
+        ("the largest quantity of each panel in one cycle", "die größte Menge jedes Elements in einem Takt",
+         "la plus grande quantité de chaque panneau dans une phase", "la mayor cantidad de cada panel en una fase",
+         "η μεγαλύτερη ποσότητα κάθε πάνελ σε μία φάση", "najveća količina svake ploče u jednom taktu",
+         "cea mai mare cantitate din fiecare panou într-o etapă", "największa ilość każdego panelu w jednym takcie",
+         "найбільша кількість кожної панелі в одному такті", "наибольшее количество каждой панели в одной захватке",
+         "највећа количина сваког панела у једном такту", "bir taktta her panelin en büyük miktarı"),
     "Елемент {i}": ("Element {i}", "Element {i}", "Élément {i}", "Elemento {i}", "Στοιχείο {i}", "Element {i}",
                     "Element {i}", "Element {i}", "Елемент {i}", "Элемент {i}", "Елемент {i}",
                     "Eleman {i}"),
