@@ -15,6 +15,8 @@ from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls
 from gemini_agent2 import analyze_blueprint
+import ai_chat
+import takt as takt_mod
 from drawing_generator import (generate_pdf_drawings, generate_top_view_buf, generate_front_view_buf,
                                group_front_bufs)
 from excel_export import (KSS_ITEMS, generate_excel, stock_to_excel, stock_from_excel,
@@ -724,7 +726,7 @@ def project_requirements(df_calc):
         for code, qty in items.items():
             bom[code] = bom.get(code, 0) + qty
     need = {}
-    for code, qty in apply_corrections(bom).items():
+    for code, qty in apply_corrections(takt_bom(bom, df_calc)).items():   # тактовете (01.12.2026), после корекциите
         key = stock_key(code)
         if key and qty:
             need[key] = need.get(key, 0) + qty
@@ -756,6 +758,106 @@ def apply_corrections(bom, corrections=None):
 def corrected_bom():
     """Само коригираните бройки {код: брой} - за Excel (generate_excel)."""
     return {code: qty for code, (qty, _calc) in stored_corrections().items()}
+
+# ==========================================
+# ТАКТОВО РЕДЕНЕ (потребителят, 01.12.2026, `reference/screenshots/AI оптимизация.docx`)
+# ==========================================
+# Елементите - в N такта, приблизително еднакви по кофражна площ; нужното от артикул - най-много в един такт;
+# разпределението с най-малко артикули (takt.py). Закрепените единици (на ръка или от AI) не се местят. С отметката
+# „Офертата и КСС по тактовете“ - „Кол. сметка“ в Excel, общата сметка в PDF, офертата и нужното от склада.
+TAKT_DEFAULT = {"count": 2, "tol": 10, "use": False, "pins": {}}
+
+def stored_takt():
+    """Настройките на тактовото редене на отворения проект: {"count", "tol" (%), "use", "pins": {id: такт}}."""
+    project = projects_store.get_project(st.session_state.get("projects", {}),
+                                         st.session_state.get("current_project"))
+    return {**TAKT_DEFAULT, **((project or {}).get("takt") or {})}
+
+def save_takt(settings):
+    """Записва настройките с проекта; готовият Excel - наново (Кол. сметка може да е по тактовете)."""
+    pid = st.session_state.get("current_project")
+    if pid in st.session_state.get("projects", {}):
+        projects_store.save_project(st.session_state["projects"], pid, takt=settings)
+    st.session_state.pop("excel_bytes", None)
+
+def takt_units(df_calc):
+    """
+    Единиците за тактовете: всеки брой от реда - отделна (id - от типа, името, размерите и поредния брой, както в
+    3D плана), обединен елемент - една. Сметката и площта - за 1 бр. (реденето по алгоритъма).
+    """
+    units, seen = [], {}
+    for group, items in calc_units(df_calc):
+        parts = []
+        for _, row in items:
+            elem_type = str(row.get("type", "wall"))
+            one = row.copy()
+            one["count"] = 1
+            try:
+                bom = {**get_element_teko_panels(elem_type, one), **get_element_accessories(elem_type, one)}
+                area = element_dims_and_area(elem_type, one)[1]
+            except Exception:
+                continue   # грешен ред - предупреждението за размерите е в таб 2
+            parts.append((row, elem_type, bom, area))
+        if not parts:
+            continue
+        if group:
+            bom = {}
+            for _row, _type, part_bom, _area in parts:
+                for code, qty in part_bom.items():
+                    bom[code] = bom.get(code, 0) + qty
+            units.append({"id": "group|" + group_key(group), "label": "🔗 " + group_ui(group), "kind": group_ui(group),
+                          "area": sum(p[3] for p in parts), "bom": bom})
+            continue
+        row, elem_type, bom, area = parts[0]
+        name = "" if pd.isna(row.get("name")) else str(row.get("name"))
+        base = "|".join([elem_type, name] + [str(_row_float(row, col, "")) for col in
+                                             ("l1_cm", "l2_cm", "l3_cm", "thickness_cm", "height_cm")])
+        seen[base] = seen.get(base, 0) + 1
+        label = name or format_element_label(elem_type, name)
+        cnt = int(_row_float(row, "count", 1))
+        for k in range(cnt):
+            units.append({"id": f"{base}|{seen[base]}|{k}", "label": label + (f" ({k + 1}/{cnt})" if cnt > 1 else ""),
+                          "kind": label, "area": area, "bom": bom})
+    return units
+
+def takt_result(df_calc, settings=None):
+    """
+    Разпределението: (единиците, {id: такт}, тактовете, нужното {код: брой}, наведнъж {код: брой}). Пресмята се
+    само при промяна (таблица, брой тактове, допуск, закрепени) - пази се в сесията.
+    """
+    settings = settings or stored_takt()
+    units = takt_units(df_calc)
+    n = int(settings["count"])
+    key = json.dumps([[(u["id"], round(u["area"], 4), sorted(u["bom"].items())) for u in units], n,
+                      settings["tol"], sorted(settings["pins"].items())], ensure_ascii=False)
+    cache = st.session_state.get("takt_cache")
+    if cache and cache[0] == key:
+        assign = cache[1]
+    else:
+        assign = takt_mod.optimize(units, n, float(settings["tol"]) / 100.0, settings["pins"])
+        st.session_state["takt_cache"] = (key, assign)
+    takts, need, at_once = takt_mod.summary(units, assign, n)
+    return units, assign, takts, need, at_once
+
+def takt_bom(bom, df_calc):
+    """При „Офертата и КСС по тактовете“ - бройките на артикулите по тактовете, иначе - сметката както е."""
+    if df_calc.empty or not stored_takt().get("use"):
+        return bom
+    need = takt_result(df_calc)[3]
+    return {code: need.get(code, qty) for code, qty in bom.items()}
+
+def takt_totals(df_calc):
+    """Общите бройки по тактовете за „Кол. сметка“ ({код: брой}) или None - без тактове."""
+    if df_calc.empty or not stored_takt().get("use"):
+        return None
+    return takt_result(df_calc)[3]
+
+def takt_offer_area(df_calc):
+    """Кофражната площ при тактовете (m²): панелите и компенсаторите TC от нужното; None - без тактове."""
+    if df_calc.empty or not stored_takt().get("use"):
+        return None
+    _units, _assign, takts, need, _at_once = takt_result(df_calc)
+    return sum(qty * takt_mod.panel_area_m2(code) for code, qty in need.items()), takts
 
 def bom_item_codes(panels):
     """Артикулите, които могат да се добавят в таблицата Панели (panels=True) или Аксесоари: кодовете от КСС."""
@@ -1719,14 +1821,15 @@ col_back.button(t("← Проекти"), on_click=close_project, use_container_w
 
 load_stock_once()  # преди табовете - предупрежденията за наличността са и в табове 1 и 3
 # номерата - по реда на табовете (26.11.2026); 3D планът - в таб 1 на мястото на таблица 1, таблица 1 - в таб 2
-# (потребителят, 29.11.2026), „Таблица с кофражни елементи“ (30.11.2026)
-tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([t(label) for label in (
+# (потребителят, 29.11.2026), „Таблица с кофражни елементи“ (30.11.2026); спецификацията (стар таб 3) - в таб 2 под
+# таблицата, „Тактово редене“ - последен (01.12.2026); заглавията вътре („3.“ ... „7.“) не са преномерирани
+tab1, tab2, tab4, tab5, tab6, tab7 = st.tabs([t(label) for label in (
     "📐 Чертеж и Редактиране",
     "✏️ Таблица с кофражни елементи",
-    "🧱 Кофражни Елементи и Панели TEKO",
     "📄 PDF Чертежи",
     "📄 Оферта",
     "📦 Складова наличност",
+    "🔁 Тактово редене",
 )])
 
 def element_column_config():
@@ -2066,6 +2169,7 @@ with tab1:
 
     st.divider()
     floor_box = st.container()     # 3D планът - чертае се, след като таблица 1 (таб 2) е обработена
+    ai_box = st.container()        # „💬 Корекции и въпроси с AI“ - под 3D плана
     preview_box = st.container()   # прегледът на елементите - под 3D плана
 
 with tab2:
@@ -2502,7 +2606,8 @@ def render_specification_tab(df_calc):
             with st.spinner(t("Генериране на Excel...")), document_language(excel_lang):
                 st.session_state["excel_bytes"] = generate_excel(build_drawing_elements(df_calc),
                                                                  kss_stock(), kss_prices(),
-                                                                 corrected_bom()).getvalue()
+                                                                 corrected_bom(),
+                                                                 totals=takt_totals(df_calc)).getvalue()
         if st.session_state.get("excel_bytes"):
             st.download_button(
                 label=t("📥 Изтегли КСС и чертежи (Excel .xlsx)"),
@@ -2532,7 +2637,8 @@ def render_pdf_tab(df_calc, current):
                 for elem in pdf_elements:
                     for code, qty in elem["bom"].items():
                         project_full_bom[code] = project_full_bom.get(code, 0) + qty
-                project_full_bom = apply_corrections(project_full_bom)   # корекциите от таб 3
+                # тактовото редене (01.12.2026), после корекциите от таб 3
+                project_full_bom = apply_corrections(takt_bom(project_full_bom, df_calc))
 
                 proj_info = {
                     "project": proj_name_input,
@@ -2596,6 +2702,25 @@ def render_offer_tab(df_calc, current):
                         "Площ (m²)": area,
                         "Обща сума (€)": area * price_m2
                     })
+
+                # тактово редене (01.12.2026): площта - на панелите, нужни при тактовете; един ред с тактовете
+                by_takt = takt_offer_area(df_calc)
+                if by_takt:
+                    total_a, takts = by_takt
+                    subtotal_val = total_a * price_m2
+                    vat_val = subtotal_val * 0.20
+                    grand_total_val = subtotal_val + vat_val
+                    parts = []
+                    for tk in takts:
+                        kinds = {}
+                        for u in tk["units"]:
+                            kinds[u["kind"]] = kinds.get(u["kind"], 0) + 1
+                        names = ", ".join(k if c == 1 else f"{k} x{c}" for k, c in kinds.items())
+                        parts.append(f"{dt('Такт {n}', n=tk['takt'])} ({dt_num(tk['area'])} m²): {names}")
+                    offer_table_rows = [{
+                        "Елемент": dt("Кофраж за {n} такта", n=len(takts)),
+                        "Размери": dt("най-голямото количество от всеки панел в един такт") + "; " + "; ".join(parts),
+                        "Брой": 1, "Площ (m²)": total_a, "Обща сума (€)": total_a * price_m2}]
 
                 word_stream = generate_word_offer(
                     offer_client, offer_project, offer_date_val, offer_type_sel,
@@ -3464,16 +3589,307 @@ def render_floor_tab(df_calc, current):
                            file_name="Teko_3D_Plan.pdf", mime="application/pdf", use_container_width=True)
 
 
+# === Корекции и въпроси с AI (потребителят, 30.11.2026): разговор с Gemini Flash под 3D плана ===
+AI_CHATS = {"table": "ai_chat", "takt": "ai_chat_takt"}   # разговорът в таб 1 и в „Тактово редене“ - отделни
+
+
+def ai_messages(scope="table"):
+    """Разговорът на отворения проект - само докато страницата е отворена (приетите промени са в таблицата)."""
+    return st.session_state.setdefault(AI_CHATS[scope], {}).setdefault(st.session_state.get("current_project"), [])
+
+
+def ai_send(df_calc, message=None, audio=None, scope="table"):
+    """Реплика към Gemini (текст или глас); отговорът и проверените действия - в разговора („Приеми“ / „Откажи“)."""
+    messages = ai_messages(scope)
+    df = st.session_state["edited_df"].reset_index(drop=True)
+    try:
+        totals = project_requirements(df_calc)
+    except Exception:
+        totals = None
+    takt_info, takt_list = (takt_for_ai(df_calc) if scope == "takt" else (None, []))
+    history = [{"role": m["role"], "text": m["text"]} for m in messages]
+    if message:
+        messages.append({"role": "user", "text": message})
+    try:
+        with st.spinner(t("Gemini мисли...")):
+            answer, model = ai_chat.ask(api_key, df, history, message=message, audio=audio,
+                                        std_height=st.session_state.get("std_height_cm", DEFAULT_HEIGHT_CM),
+                                        language=ui_lang(), totals=totals, section=scope, takt=takt_info)
+    except Exception as e:
+        messages.append({"role": "ai", "text": t("⚠️ Грешка: {error}", error=e)})
+        return
+    if audio:
+        messages.append({"role": "user", "text": "🎤 " + (answer.get("heard") or t("(не се разбра)"))})
+    drawings = [d for d in df.get("drawing", pd.Series(dtype=object)).dropna().astype(str).unique() if d]
+    all_actions = answer.get("actions") or []
+    takt_actions = [a for a in all_actions if a.get("op") in ai_chat.TAKT_OPS]
+    actions, errors = ai_chat.validate_actions(df, [a for a in all_actions if a.get("op") not in ai_chat.TAKT_OPS],
+                                               drawings, group_key=group_key)
+    if scope == "takt":
+        takt_actions, takt_errors = ai_chat.validate_takt_actions(takt_actions, len(takt_list),
+                                                                  int(stored_takt()["count"]))
+        errors += takt_errors
+    else:
+        errors += [t("„{op}“ - само в раздела „Тактово редене“", op=a.get("op")) for a in takt_actions]
+        takt_actions = []
+    entry = {"role": "ai", "text": answer.get("answer") or "", "errors": errors, "model": model}
+    changes = []
+    if actions:
+        changes += ai_chat.apply_actions(df, actions, group_key=group_key)[1]
+    if takt_actions:
+        changes += ai_chat.apply_takt_actions(stored_takt(), takt_actions, takt_list)[1]
+    if changes:
+        entry.update(actions=actions, takt_actions=takt_actions, takt_units=takt_list, changes=changes,
+                     status="pending", table=json.dumps(ai_chat.table_for_ai(df), ensure_ascii=False))
+    messages.append(entry)
+
+
+def takt_for_ai(df_calc):
+    """Разпределението по тактовете за Gemini и единиците по номера [{"id", "label", "takt"}]."""
+    settings = stored_takt()
+    try:
+        units, assign, takts, need, at_once = takt_result(df_calc, settings)
+    except Exception:
+        return None, []
+    listed = [{"id": u["id"], "label": u["label"], "takt": assign.get(u["id"])} for u in units]
+    info = {"count": int(settings["count"]), "tolerance_percent": settings["tol"], "use_in_offer": bool(settings["use"]),
+            "units": [{"unit": i, "element": u["label"], "area": round(u["area"], 2), "takt": assign.get(u["id"]),
+                       "pinned": u["id"] in settings["pins"]} for i, u in enumerate(units)],
+            "takts": [{"takt": tk["takt"], "area": round(tk["area"], 2), "articles": tk["bom"]} for tk in takts],
+            "need_total": int(sum(need.values())), "at_once_total": int(sum(at_once.values()))}
+    return info, listed
+
+
+def ai_apply(entry):
+    """„Приеми“: промените - в таблицата и в проекта (както промяна от 3D плана); предишната - за „Върни“."""
+    df = st.session_state["edited_df"].reset_index(drop=True)
+    if json.dumps(ai_chat.table_for_ai(df), ensure_ascii=False) != entry["table"]:
+        entry["status"] = "stale"   # таблицата е сменена след отговора - номерата на редовете може да са други
+        st.rerun()
+    pid = st.session_state.get("current_project")
+    for key in ("ai_undo", "ai_undo_takt"):   # „Върни“ - само последното „Приеми“
+        st.session_state.get(key, {}).pop(pid, None)
+    if entry.get("actions"):
+        new_df, _changes = ai_chat.apply_actions(df, entry["actions"], group_key=group_key)
+        st.session_state.setdefault("ai_undo", {})[pid] = df
+        reset_table_editors()
+        st.session_state["edited_df"] = thickness_to_walls(new_df, migrate=False)
+        save_current_project()
+    if entry.get("takt_actions"):   # тактовете (01.12.2026) - настройките и закрепените единици
+        old = stored_takt()
+        new, _changes = ai_chat.apply_takt_actions(old, entry["takt_actions"], entry["takt_units"])
+        st.session_state.setdefault("ai_undo_takt", {})[pid] = old
+        save_takt(new)
+    st.session_state.pop("excel_bytes", None)
+    entry["status"] = "applied"
+    st.rerun()
+
+
+def ai_undo(scope="table"):
+    """„↩ Върни“: таблицата отпреди последното „Приеми“ (едно и също за двата разговора - таблицата е една)."""
+    pid = st.session_state.get("current_project")
+    old = st.session_state.get("ai_undo", {}).pop(pid, None)
+    old_takt = st.session_state.get("ai_undo_takt", {}).pop(pid, None)
+    if old is None and old_takt is None:
+        return
+    if old is not None:
+        reset_table_editors()
+        st.session_state["edited_df"] = old
+        save_current_project()
+    if old_takt is not None:
+        save_takt(old_takt)
+    st.session_state.pop("excel_bytes", None)
+    ai_messages(scope).append({"role": "ai", "text": t("↩ Последната приета промяна е върната.")})
+    st.rerun()
+
+
+def render_ai_chat(df_calc, scope="table"):
+    """
+    „💬 Корекции и въпроси с AI“ под 3D плана: команда или въпрос с текст или с глас (🎤); Gemini Flash връща
+    действия, приложението ги проверява и показва „беше → става“; в таблицата - само след „✅ Приеми“.
+    scope="takt" - същото в „Тактово редене“ (отделен разговор и ключове, винаги разгънато).
+    """
+    messages = ai_messages(scope)
+    p = "" if scope == "table" else f"{scope}_"   # ключовете на полетата - различни за двата разговора
+    with st.expander(t("💬 Корекции и въпроси с AI (Gemini)"), expanded=bool(messages) or scope != "table"):
+        if scope == "takt":
+            st.caption(t("Напишете или кажете, напр. „К5 и К7 в такт 2“, „3 такта“, „допуск 15 %“, „разпредели "
+                         "наново“, „колко вертикализатора спестяваме?“. Промените влизат само след „✅ Приеми“; "
+                         "разговорът се пази, докато страницата е отворена, приетите промени - с проекта."))
+        else:
+            st.caption(t("Напишете или кажете, напр. „К16 да е 40 x 40“, „всички стени на чертеж 2 - височина 300“, "
+                         "„изтрий L3“, „колко колони има?“. Промените влизат в таблицата само след „✅ Приеми“; "
+                         "разговорът се пази, докато страницата е отворена, приетите промени - с проекта."))
+        history_box = st.container()
+        if not api_key:
+            st.info(t("Няма Gemini API ключ - въведете го в страничното меню."))
+        else:
+            col_text, col_voice = st.columns([3, 1], vertical_alignment="bottom")
+            with col_text:
+                with st.form(f"{p}ai_chat_form", clear_on_submit=True, border=False):
+                    col_in, col_btn = st.columns([5, 1], vertical_alignment="bottom")
+                    text = col_in.text_input(t("Команда или въпрос"), key=f"{p}ai_chat_text",
+                                             placeholder=t("напр. К5 в такт 2" if scope == "takt"
+                                                           else "напр. К16 да е 40 x 40"))
+                    sent = col_btn.form_submit_button(t("➤ Изпрати"), use_container_width=True)
+            with col_voice:
+                voice = st.audio_input(t("🎤 Кажете"), key=f"{p}ai_chat_voice")
+            if sent and text.strip():
+                ai_send(df_calc, message=text.strip(), scope=scope)
+            if voice is not None:
+                data = voice.getvalue()
+                digest = hashlib.sha1(data).hexdigest()
+                if st.session_state.get(f"{p}ai_voice_done") != digest:   # един запис - една заявка
+                    st.session_state[f"{p}ai_voice_done"] = digest
+                    ai_send(df_calc, audio=data, scope=scope)
+        with history_box:
+            for i, m in enumerate(messages):
+                with st.chat_message("user" if m["role"] == "user" else "assistant"):
+                    st.markdown(m["text"] or "…")
+                    for err in m.get("errors", []):
+                        st.warning(t("Действие, което не може да се приложи: {error}", error=err))
+                    if not m.get("changes"):
+                        continue
+                    st.dataframe(pd.DataFrame([{t("Елемент"): c["element"], t("Какво"): t(c["what"]),
+                                                t("Беше"): c["was"], t("Става"): c["becomes"]}
+                                               for c in m["changes"]]), hide_index=True, use_container_width=True)
+                    status = m.get("status")
+                    if status == "pending":
+                        col_ok, col_no, _ = st.columns([1, 1, 3])
+                        if col_ok.button(t("✅ Приеми"), key=f"{p}ai_ok_{i}", type="primary"):
+                            ai_apply(m)
+                        if col_no.button(t("✖ Откажи"), key=f"{p}ai_no_{i}"):
+                            m["status"] = "rejected"
+                            st.rerun()
+                    elif status == "applied":
+                        st.success(t("✅ Прието - записано в таблицата и в проекта."))
+                    elif status == "rejected":
+                        st.caption(t("✖ Отказано - таблицата не е променена."))
+                    elif status == "stale":
+                        st.warning(t("Таблицата е сменена след този отговор - напишете командата отново."))
+            pid = st.session_state.get("current_project")
+            if (st.session_state.get("ai_undo", {}).get(pid) is not None
+                    or st.session_state.get("ai_undo_takt", {}).get(pid) is not None):
+                if st.button(t("↩ Върни последната приета промяна"), key=f"{p}ai_undo_btn"):
+                    ai_undo(scope)
+
+
+# === Тактово редене (потребителят, 01.12.2026; логиката - в takt.py и „ТАКТОВО РЕДЕНЕ“ по-горе) ===
+@st.fragment
+def render_takt_tab(df_calc):
+    st.header(t("7. Тактово редене"))
+    st.caption(t("Елементите се разпределят в тактове, приблизително еднакви по кофражна площ (в допуска). Панелите "
+                 "и аксесоарите се прехвърлят изцяло между тактовете, затова от всеки артикул е нужно най-голямото "
+                 "количество в един такт. Програмата търси разпределението с най-малко артикули; всеки брой е "
+                 "отделен елемент, обединеният елемент - един."))
+    if df_calc.empty:
+        st.info(t("ℹ️ Въведете елементи в Таб 1 и натиснете 'Запази и Изчисли'."))
+        render_ai_chat(df_calc, scope="takt")
+        return
+    settings = stored_takt()
+    with st.form("takt_settings_form", border=False):
+        col_n, col_tol, col_use = st.columns([1, 1, 2], vertical_alignment="bottom")
+        count = col_n.number_input(t("Брой тактове"), min_value=1, max_value=ai_chat.MAX_TAKTS,
+                                   value=int(settings["count"]), step=1)
+        tol = col_tol.number_input(t("Допуск по площ (%)"), min_value=0, max_value=100,
+                                   value=int(round(float(settings["tol"]))), step=1,
+                                   help=t("Колко може всеки такт да се различава от средната площ. "
+                                          "По-голям допуск - по-малко артикули."))
+        use = col_use.checkbox(t("Офертата и КСС по тактовете"), value=bool(settings["use"]),
+                               help=t("„Кол. сметка“ в Excel, общата сметка в PDF, Word офертата и нужното от "
+                                      "склада - с бройките при тактовете, а не за всичко наведнъж."))
+        if st.form_submit_button(t("💾 Запази настройките"), type="primary"):
+            pins = {k: v for k, v in settings["pins"].items() if v <= count}
+            save_takt({**settings, "count": int(count), "tol": int(tol), "use": bool(use), "pins": pins})
+            st.rerun()
+
+    with st.spinner(t("Разпределяне по тактове...")):
+        units, assign, takts, need, at_once = takt_result(df_calc, settings)
+    n = int(settings["count"])
+    need_sum, once_sum = int(sum(need.values())), int(sum(at_once.values()))
+    avg = sum(u["area"] for u in units) / n if n else 0
+    c1, c2, c3 = st.columns(3)
+    c1.metric(t("Артикули при {n} такта", n=n), f"{need_sum} {t('бр.')}")
+    c2.metric(t("Всичко наведнъж"), f"{once_sum} {t('бр.')}")
+    c3.metric(t("Спестени"), f"{once_sum - need_sum} {t('бр.')}",
+              f"{(once_sum - need_sum) / once_sum * 100:.0f} %" if once_sum else None)
+    if settings["use"]:
+        st.info(t("📄 Офертата, „Кол. сметка“ в Excel, общата сметка в PDF и нужното от склада са по тактовете."))
+    tol_abs = avg * float(settings["tol"]) / 100.0
+    if any(abs(tk["area"] - avg) > tol_abs + 0.01 for tk in takts):
+        st.warning(t("⚠️ Някои тактове са извън допуска по площ - елементите не могат да се разделят по-равно "
+                     "(напр. един голям елемент) или има закрепени. Увеличете допуска или махнете закрепванията."))
+
+    st.subheader(t("📋 Тактове"))
+    rows = []
+    for tk in takts:
+        kinds = {}
+        for u in tk["units"]:
+            kinds[u["kind"]] = kinds.get(u["kind"], 0) + 1
+        rows.append({t("Такт"): tk["takt"],
+                     t("Елементи"): ", ".join(k if c == 1 else f"{k} x{c}" for k, c in kinds.items()),
+                     t("Брой елементи"): len(tk["units"]),
+                     t("Площ (m²)"): round(tk["area"], 2),
+                     t("Разлика от средното"): f"{(tk['area'] - avg) / avg * 100:+.1f} %" if avg else "",
+                     t("Артикули (бр.)"): int(sum(tk["bom"].values()))})
+    st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+
+    st.subheader(t("📦 Артикули по тактовете"))
+    order = [c for c in bom_item_codes(True) + bom_item_codes(False) if c in at_once]
+    order += sorted(c for c in at_once if c not in order)
+    art = []
+    for code in order:
+        row = {t("Артикул"): t_item(code)}
+        for tk in takts:
+            row[t("Такт {n}", n=tk["takt"])] = int(tk["bom"].get(code, 0))
+        row[t("Нужно при тактовете")] = int(need.get(code, 0))
+        row[t("Всичко наведнъж")] = int(at_once[code])
+        row[t("Спестени")] = int(at_once[code] - need.get(code, 0))
+        art.append(row)
+    st.dataframe(pd.DataFrame(art), hide_index=True, use_container_width=True)
+
+    st.subheader(t("✋ Разпределение на елементите"))
+    st.caption(t("Сменете такта на елемент - той се закрепва там (📌), другите се разпределят наново. "
+                 "„↺ Разпредели наново“ маха всички закрепвания."))
+    pins = settings["pins"]
+    edit_df = pd.DataFrame([{"id": u["id"], t("Елемент"): u["label"], t("Площ (m²)"): round(u["area"], 2),
+                             t("Такт"): assign.get(u["id"]), "📌": u["id"] in pins} for u in units])
+    with st.form("takt_assign_form", border=False):
+        edited = st.data_editor(
+            edit_df, hide_index=True, use_container_width=True, key="takt_assign_editor",
+            column_order=[t("Елемент"), t("Площ (m²)"), t("Такт"), "📌"],
+            disabled=[t("Елемент"), t("Площ (m²)")],
+            column_config={t("Такт"): st.column_config.SelectboxColumn(t("Такт"), options=list(range(1, n + 1)),
+                                                                        required=True),
+                           "📌": st.column_config.CheckboxColumn("📌", help=t("Закрепен в този такт"))})
+        saved = st.form_submit_button(t("💾 Запази разпределението"))
+    if saved:
+        new_pins = {}
+        for (_, before), (_, after) in zip(edit_df.iterrows(), edited.iterrows()):
+            takt_no = int(after[t("Такт")])
+            if takt_no != before[t("Такт")] or bool(after["📌"]):
+                new_pins[before["id"]] = takt_no
+        save_takt({**settings, "pins": new_pins})
+        st.rerun()
+    if pins and st.button(t("↺ Разпредели наново"), key="takt_reset_pins"):
+        save_takt({**settings, "pins": {}})
+        st.rerun()
+
+    render_ai_chat(df_calc, scope="takt")
+
+
 df_calc = fill_default_height(st.session_state["edited_df"],
                               st.session_state.get("std_height_cm", DEFAULT_HEIGHT_CM))
 update_stock_plan(df_calc)
 update_group_plan(df_calc)
 with floor_box:
     render_floor_tab(df_calc, current)
+with ai_box:
+    render_ai_chat(df_calc)
 with preview_box:
     render_elements_preview()
 render_side_tables(side_tables)
-with tab3:
+with tab2:   # спецификацията - под таблицата с кофражни елементи (01.12.2026)
     render_specification_tab(df_calc)
 with tab4:
     render_pdf_tab(df_calc, current)
@@ -3481,3 +3897,5 @@ with tab5:
     render_offer_tab(df_calc, current)
 with tab6:
     render_stock_tab(df_calc)
+with tab7:
+    render_takt_tab(df_calc)
