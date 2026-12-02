@@ -1462,6 +1462,18 @@ FLOOR_CSS = """
 .fp-handle { fill: #fff; stroke: #1565c0; cursor: grab; }
 .fp-handle:hover { fill: #ffe9a8; }
 .fp-calib { stroke: #e53935; fill: #e53935; }
+/* мащабът на чертежа отдолу (потребителят, 02.12.2026): оранжевата група в лентата и рамката на чертежа; докато
+   мишката е над групата - рамката е по-дебела, а елементите бледи (ясно е, че се пипа чертежът) */
+/* сбита - на първия ред до „⤢ Целият план“ (потребителят, 02.12.2026, снимка 40) */
+.fp-bgs { display: flex; align-items: center; gap: 2px; padding: 1px 4px; border: 1px solid #ef6c00;
+          border-radius: 6px; background: #fff4e5; }
+.fp-bgs-t { font-size: 11px; font-weight: 600; color: #b45309; margin-right: 2px; }
+.fp-bgs-v { font-size: 12px; font-weight: 600; min-width: 40px; text-align: center; color: #b45309; }
+.fp-bar .fp-bgs button { border-color: #f0a35e; padding: 2px 6px; font-size: 12px; }
+.fp-bar .fp-bgs button:hover { border-color: #ef6c00; background: #ffe7cc; }
+.fp-bg-frame { fill: none; stroke: #ef6c00; stroke-width: 1.5px; stroke-dasharray: 8 5; pointer-events: none; }
+.fp-root.bgfocus .fp-bg-frame { stroke-width: 3px; }
+.fp-root.bgfocus .fp-piece, .fp-root.bgfocus .fp-label { opacity: 0.3; }
 """
 
 FLOOR_JS = r"""
@@ -1505,8 +1517,10 @@ function build(parent) {
   root.innerHTML = `<div class="fp-wrap"><div class="fp-bar">
       <button data-a="rotl"></button><button data-a="rotr"></button>
       <label><span class="fp-angle-label"></span><input class="fp-angle" type="text" inputmode="decimal">°</label>
-      <button data-a="mir"></button><button data-a="fit"></button>
-      <button data-a="calib"></button><span class="fp-sep"></span>
+      <button data-a="mir"></button><button data-a="fit"></button><span class="fp-sep"></span>
+      <span class="fp-bgs"><span class="fp-bgs-t"></span><button data-a="bgminus"></button>
+        <span class="fp-bgs-v"></span><button data-a="bgplus"></button><button data-a="bgreset"></button>
+        <button data-a="calib"></button></span><span class="fp-sep"></span>
       <button data-a="copy"></button><button data-a="paste"></button>
       <button data-a="del"></button><span class="fp-hint"></span></div></div>`;
   const svg = el("svg", { class: "fp-svg" });
@@ -1530,7 +1544,16 @@ function build(parent) {
     else if (a === "copy" || a === "paste" || a === "del") edit(root, a, false);
     else if (a === "fit") { S.view = null; keep(S).view = null; draw(root); }
     else if (a === "calib") { S.calib = S.calib ? null : []; draw(root); }
+    else if (a === "bgminus" || a === "bgplus") {
+      const step = evt.shiftKey ? 1.001 : 1.01;   // 1 % (със Shift - 0,1 %)
+      const w = (S.bgW || S.data.bg.w) * (a === "bgplus" ? step : 1 / step);
+      bgScale(root, w, { a: "bg_scale", w });
+    }
+    else if (a === "bgreset") bgScale(root, S.data.bg.base_w, { a: "bg_reset" });
   });
+  const bgs = root.querySelector(".fp-bgs");
+  bgs.addEventListener("pointerenter", () => root.classList.add("bgfocus"));
+  bgs.addEventListener("pointerleave", () => root.classList.remove("bgfocus"));
   const angle = root.querySelector(".fp-angle");
   angle.addEventListener("change", () => {
     const v = parseFloat(angle.value.replace(",", "."));
@@ -1651,6 +1674,33 @@ function build(parent) {
     rescale(root);
   }, { passive: false });
   return root;
+}
+
+// мащабът на чертежа отдолу (потребителят, 02.12.2026): новата ширина на чертежа (см на етажа) - веднага на екрана,
+// около средата на изгледа (чертежът е от точка 0, 0 нагоре и надясно); програмата записва последната (при бързи
+// кликове - само тя) и поставя наново елементите по чертежа
+function bgScale(root, w, msg) {
+  const S = root.__s, bg = S.data.bg;
+  if (!bg || !(w > 0)) return;
+  const f = w / (S.bgW || bg.w), v = S.view;
+  S.bgW = w;
+  const cx = v.x + v.w / 2, cy = v.y + v.h / 2;
+  v.x = cx * f - v.w / 2; v.y = cy * f - v.h / 2;
+  keep(S).view = { ...v };
+  const svg = root.querySelector("svg");
+  svg.setAttribute("viewBox", `${v.x} ${v.y} ${v.w} ${v.h}`);
+  const h = bg.h * w / bg.w;
+  svg.querySelectorAll(".fp-bg, .fp-bg-frame").forEach((n) => {
+    n.setAttribute("width", w); n.setAttribute("height", h); n.setAttribute("y", -h);
+  });
+  updateBar(root);
+  S.api.setTriggerValue("action", msg);
+}
+
+function bgLabel(S) {
+  const bg = S.data.bg, v = Math.round(bg.n * (S.bgW || bg.w) / bg.w * 10) / 10;
+  const txt = (Number.isInteger(v) ? String(v) : v.toFixed(1)).replace(".", S.data.texts.dec);
+  return bg.pdf ? "1:" + txt : txt + " %";
 }
 
 // изборът и копираното, и изгледът - за чертежа (view_key); остават при нов компонент след промяна в таблицата
@@ -1836,7 +1886,18 @@ function rescale(root) {
 function updateBar(root) {
   const S = root.__s, T = S.data.texts;
   const b = (a) => root.querySelector(`button[data-a="${a}"]`);
-  for (const a of ["rotl", "rotr", "mir", "fit", "calib", "copy", "paste", "del"]) b(a).textContent = T[a];
+  for (const a of ["rotl", "rotr", "mir", "fit", "calib", "copy", "paste", "del", "bgminus", "bgplus", "bgreset"])
+    b(a).textContent = T[a];
+  const bgs = root.querySelector(".fp-bgs");
+  bgs.style.display = S.data.bg ? "" : "none";
+  bgs.title = T.bgtip;
+  b("bgreset").title = T.bgresettip;
+  b("calib").title = T.calibtip;
+  if (S.data.bg) {
+    root.querySelector(".fp-bgs-t").textContent = T.bg;
+    root.querySelector(".fp-bgs-v").textContent = bgLabel(S);
+    b("bgreset").disabled = Math.abs((S.bgW || S.data.bg.w) / S.data.bg.base_w - 1) < 1e-6;
+  }
   const K = keep(S);
   if (K.clip && !S.byId[K.clip]) K.clip = null;
   b("copy").disabled = b("del").disabled = !S.sel;
@@ -1899,10 +1960,13 @@ function draw(root) {
   svg.appendChild(el("rect", { x: S.view.x - 20 * span, y: S.view.y - 20 * span, width: 41 * span,
                                height: 41 * span, fill: `url(#${gid})` }));
   if (D.bg) {
-    const img = el("image", { x: 0, y: -D.bg.h, width: D.bg.w, height: D.bg.h, opacity: D.bg.opacity,
+    const bw = S.bgW || D.bg.w, bh = D.bg.h * bw / D.bg.w;   // след ➖ / ➕ - новата, докато дойде от програмата
+    const img = el("image", { class: "fp-bg", x: 0, y: -bh, width: bw, height: bh, opacity: D.bg.opacity,
                               preserveAspectRatio: "none" });
     img.setAttribute("href", D.bg.url);
     svg.appendChild(img);
+    svg.appendChild(el("rect", { class: "fp-bg-frame", x: 0, y: -bh, width: bw, height: bh,
+                                 "vector-effect": "non-scaling-stroke" }));
   }
   const gp = el("g", {}), gl = el("g", {});
   for (const p of D.pieces) {
@@ -1950,6 +2014,7 @@ export default function (component) {
     S.pos = JSON.parse(JSON.stringify(data.positions || {}));
     S.token = data.token;
     S.data = data;
+    S.bgW = null;   // ширината на чертежа - новата от програмата
     // след промяна в таблицата - същият изглед и изборът (новият или копираният елемент)
     S.view = data.keep_view && keep(S).view ? { ...keep(S).view } : null;
     S.sel = data.select || null;
