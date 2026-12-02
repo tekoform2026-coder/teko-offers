@@ -114,9 +114,11 @@ def _open_image(image_input):
 
 
 def analyze_blueprint(image_input, api_key, model_choice=None, notes_language="bg", pdf_bytes=None,
-                      double_check=False):
+                      double_check=False, stop=None, progress=None):
     # pdf_bytes: PDF-ът направо (с текстовия слой - кóтите се четат като текст); тогава без изображения
     # double_check: второ разчитане и сравнение - разликите в "double_check" (за бележките в app.py)
+    # stop / progress (потребителят, 02.12.2026): „⏹ Спри разчитането“ - threading.Event; написаното дотук -
+    # в progress["text"] (и моделът в progress["model"]), за partial_answer() в app.py
     # Едно изображение или списък (всички страници на PDF-а)
     if pdf_bytes:
         images = []
@@ -287,17 +289,26 @@ def analyze_blueprint(image_input, api_key, model_choice=None, notes_language="b
     pages, uploaded = _prepare_pages(client, pdf_bytes, images)
     try:
         for model_name in candidate_models:
+            if stop is not None and stop.is_set():
+                break
             try:
-                response = _generate(client, model_name, pages, prompt)
-                if response and response.text:
-                    raw_text = response.text.strip()
+                text, truncated, stopped = _generate_stream(client, model_name, pages, prompt, stop, progress)
+                if stopped:
+                    raw_text, used_model = text.strip(), model_name
+                    break
+                if text:
+                    raw_text = text.strip()
                     used_model = model_name
-                    truncated = _is_max_tokens(response)
                     break
             except Exception as e:
                 last_error = e
                 continue
 
+        if stop is not None and stop.is_set():   # спряно - написаното дотук, без двойна проверка
+            parsed_json = partial_answer(raw_text)
+            parsed_json["stopped"] = True
+            parsed_json["file_api"] = bool(uploaded)
+            return parsed_json, used_model
         if not raw_text:
             raise Exception(f"Не можа да се осъществи връзка с Gemini API. Последна грешка: {last_error}")
 
@@ -321,6 +332,52 @@ def _generate(client, model_name, pages, prompt):
         config=types.GenerateContentConfig(response_mime_type="application/json",
                                            response_schema=_response_schema())
     )
+
+
+def _generate_stream(client, model_name, pages, prompt, stop=None, progress=None):
+    """Отговорът на части, докато Gemini пише (потребителят, 02.12.2026): написаното дотук - в progress["text"];
+    при stop - връзката се затваря. (текст, отрязан ли е, спрян ли е)."""
+    if progress is not None:
+        progress.update(text="", model=model_name)
+    stream = client.models.generate_content_stream(
+        model=model_name,
+        contents=[*pages, prompt],
+        config=types.GenerateContentConfig(response_mime_type="application/json",
+                                           response_schema=_response_schema())
+    )
+    text, last = "", None
+    try:
+        for chunk in stream:
+            if stop is not None and stop.is_set():
+                return text, False, True
+            text += getattr(chunk, "text", None) or ""
+            last = chunk
+            if progress is not None:
+                progress["text"] = text
+    finally:
+        close = getattr(stream, "close", None)
+        if close:
+            close()
+    return text, _is_max_tokens(last), bool(stop is not None and stop.is_set())
+
+
+def partial_answer(raw_text):
+    """Спряно разчитане: написаното дотук -> данни (името, бележките и целите елементи до мястото на спиране;
+    размерите - в см). Без нито един цял елемент - празен списък."""
+    raw_text = (raw_text or "").strip()
+    try:
+        data = json.loads(raw_text)
+    except json.JSONDecodeError:
+        salvaged = _salvage_truncated(raw_text)
+        data = salvaged[0] if salvaged else None
+    if not isinstance(data, dict):
+        data = {}
+    if not isinstance(data.get("elements"), list):
+        data["elements"] = []
+    notes = data.get("notes") or []
+    data["notes"] = [notes] if isinstance(notes, str) else list(notes)
+    _to_cm(data["elements"])
+    return data
 
 
 def _prepare_pages(client, pdf_bytes, images):
