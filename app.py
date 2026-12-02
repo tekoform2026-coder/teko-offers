@@ -4,6 +4,8 @@ import math
 import re
 import hmac
 import hashlib
+import threading
+import time
 import fitz  # PyMuPDF
 import pandas as pd
 from PIL import Image
@@ -14,7 +16,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls
-from gemini_agent2 import analyze_blueprint
+from gemini_agent2 import analyze_blueprint, partial_answer
 import ai_chat
 import takt as takt_mod
 from drawing_generator import (generate_pdf_drawings, generate_top_view_buf, generate_front_view_buf,
@@ -339,9 +341,8 @@ def join_drawing_groups(groups):
 def drawing_file_key(drawing):
     return (st.session_state.get("current_project"), drawing)
 
-def keep_drawing_file(drawing, uploaded_file):
-    """Файлът на разчетения чертеж - в сесията, за фона в 3D плана; връща го ({name, type, data})."""
-    file = {"name": uploaded_file.name, "type": uploaded_file.type, "data": uploaded_file.getvalue()}
+def keep_drawing_file(drawing, file):
+    """Файлът на разчетения чертеж ({name, type, data}) - в сесията, за фона в 3D плана; връща го."""
     st.session_state.setdefault("drawing_files", {})[drawing_file_key(drawing)] = file
     return file
 
@@ -2007,6 +2008,145 @@ def render_drawing_manager(groups):
                 st.session_state["delete_drawing"] = dname
                 st.rerun()
 
+# „⏹ Спри разчитането“ (потребителят, 02.12.2026): Gemini разчита във фонова нишка и пише на части; при „Спри“ -
+# написаното дотук (целите елементи), запазва се само след „💾 Запази“. Заявката към Google не може да се върне -
+# довършва се на заден план и отговорът се изхвърля.
+STOPPED_NOTE = ("Разчитането е спряно с „⏹ Спри разчитането“ - в таблицата са само елементите, които Gemini беше "
+                "написал дотук; останалите липсват.")
+
+def elapsed_label(seconds):
+    """Времето на разчитането: „45 с“, от 60 с - „1 мин 5 с“ (потребителят, 02.12.2026)."""
+    minutes, secs = divmod(int(seconds), 60)
+    return t("{m} мин {s} с", m=minutes, s=secs) if minutes else t("{s} с", s=secs)
+
+def start_reading(api_key, processed_img, pdf_bytes, model, double_check, drawing, replace_drawing, uploaded_file):
+    """Разчитането - във фонова нишка; състоянието - в st.session_state["reading_job"] (остава при презареждане)."""
+    job = {"progress": {"text": "", "model": model}, "stop": threading.Event(), "started": time.monotonic(),
+           "drawing": drawing, "replace": replace_drawing, "pdf": bool(pdf_bytes), "double_check": double_check,
+           "file": {"name": uploaded_file.name, "type": uploaded_file.type, "data": uploaded_file.getvalue()},
+           "result": None, "error": None, "done": False, "stopped": None}
+    notes_language = st.session_state.get("lang", "bg")
+
+    def run():   # без st.* - нишката е извън Streamlit
+        try:
+            job["result"] = analyze_blueprint(processed_img, api_key, model_choice=model,
+                                              notes_language=notes_language, pdf_bytes=pdf_bytes,
+                                              double_check=double_check, stop=job["stop"], progress=job["progress"])
+        except Exception as exc:  # noqa: BLE001 - показва се в render_reading_job()
+            job["error"] = exc
+        finally:
+            job["done"] = True
+
+    threading.Thread(target=run, daemon=True).start()
+    st.session_state["reading_job"] = job
+
+def stop_reading():
+    """„⏹ Спри разчитането“: нишката спира при следващата част; написаното дотук - за избора „Запази / Изхвърли“."""
+    job = st.session_state.get("reading_job")
+    if job and not job["done"]:
+        job["stop"].set()
+        job["stopped"] = partial_answer(job["progress"]["text"])
+
+def apply_reading(job, blueprint_data, used_model):
+    """Разчетеният чертеж - в таблицата и в проекта (отделна таблица на чертежа или на мястото на старата)."""
+    drawing = job["drawing"]
+    st.session_state["blueprint_data"] = blueprint_data
+    st.session_state["used_model"] = used_model
+    elements_list = blueprint_data.get("elements", [])
+    # откъде е всеки елемент - само бележка, не колона (потребителят, 20.11.2026)
+    sources = [SOURCE_NOTE_PREFIX + f"{e.get('name') or '?'}: {e.pop('source')}"
+               for e in elements_list if isinstance(e, dict) and e.get("source")]
+    for e in elements_list:
+        if isinstance(e, dict):
+            e.pop("source", None)
+    # местата в плана - за таб 2 (потребителят, 24.11.2026), не колона
+    st.session_state.setdefault("drawing_places", {})[drawing_file_key(drawing)] = [
+        {"type": e.get("type"), "name": e.get("name"), "places": e.pop("places", None)}
+        for e in elements_list if isinstance(e, dict)]
+
+    df_ai = columns_to_cm(pd.DataFrame(elements_list))
+    for col in DATA_COLUMNS:
+        if col not in df_ai.columns:
+            df_ai[col] = True if col in CLOSED_END_COLUMNS else None
+    # затворени краища от Gemini: false - краят опира в друг елемент (отворен);
+    # true и null (не се вижда) - затворен, както по подразбиране
+    for col in CLOSED_END_COLUMNS:
+        df_ai[col] = [str(v).lower() != "false" for v in df_ai[col]]
+    df_ai["drawing"] = drawing
+    groups = drawing_groups(st.session_state["edited_df"])
+    new_part = thickness_to_walls(df_ai)
+    if job["replace"]:   # на мястото на старите елементи на чертежа
+        groups = [(n, new_part if n == drawing else part) for n, part in groups]
+    else:
+        groups.append((drawing, new_part))
+    st.session_state["edited_df"] = join_drawing_groups(groups)
+    reset_table_editors()
+    save_current_project()   # платеното разчитане не се губи при F5
+    st.session_state.pop("excel_bytes", None)
+    st.success(t("✅ Готово! Разчетено с: **{model}**", model=used_model) + " " +
+               t("Чертеж „{name}“: {n} елемента - записани в проекта.", name=drawing, n=len(new_part)) + " " +
+               (t("Изпратен като PDF (с текста в него).") if job["pdf"] else
+                t("Изпратен като изображения на страниците.")) +
+               (" " + t("Качен през File API (голям файл) и изтрит след разчитането.")
+                if blueprint_data.get("file_api") else ""))
+    # противоречия и несигурности в чертежа - потребителят проверява таблицата;
+    # показват се точно над таблица 1 (render_drawing_notes)
+    notes = list(blueprint_data.get("notes") or [])
+    if job["double_check"] and not blueprint_data.get("stopped"):
+        notes += double_check_notes(blueprint_data.get("double_check") or [])
+    st.session_state.setdefault("drawing_notes", {})[drawing] = notes + sources
+    # самият чертеж - за фона в 3D плана (без ново качване) и с проекта в Google Drive (потребителят, 30.11.2026)
+    store_drawing_file(drawing, keep_drawing_file(drawing, job["file"]))
+
+def render_reading_job():
+    """Текущото разчитане: време и „⏹ Спри разчитането“, докато Gemini пише; после - резултатът в таблицата или
+    (след „Спри“) изборът да се запази написаното дотук."""
+    job = st.session_state.get("reading_job")
+    if not job:
+        return
+    if job["stopped"] is not None:
+        data = job["stopped"]
+        n = len(data["elements"])
+        if not n:
+            st.session_state.pop("reading_job", None)
+            st.warning(t("⛔ Разчитането е спряно. Gemini още не беше написал нито един елемент - нищо не е записано."))
+            return
+        st.warning(t("⛔ Разчитането е спряно. Gemini беше написал {n} елемента от чертежа „{name}“ - останалите "
+                     "липсват.", n=n, name=job["drawing"]))
+        c_keep, c_drop = st.columns(2)
+        if c_keep.button(t("💾 Запази разчетените {n} елемента", n=n), type="primary", key="reading_keep",
+                         use_container_width=True):
+            st.session_state.pop("reading_job", None)
+            data["notes"] = [STOPPED_NOTE] + data["notes"]
+            data["stopped"] = True
+            try:
+                apply_reading(job, data, job["progress"].get("model"))
+            except Exception as e:
+                st.error(t("Грешка при анализа: {error}", error=e))
+        elif c_drop.button(t("🗑 Изхвърли"), key="reading_drop", use_container_width=True):
+            st.session_state.pop("reading_job", None)
+            st.info(t("Разчетеното е изхвърлено - нищо не е записано."))
+        return
+    status = st.empty()
+    st.button(t("⏹ Спри разчитането"), key="reading_stop", on_click=stop_reading, use_container_width=True)
+    while not job["done"]:   # клик на „Спри“ (или друг бутон) прекъсва цикъла - разчитането продължава
+        written = job["progress"]["text"].count('"type"')
+        status.info(t("⏳ Извличане на вертикални кофражни елементи... {time}",
+                      time=elapsed_label(time.monotonic() - job["started"]))
+                    + (" " + t("Написани елементи: {n}", n=written) if written else ""))
+        time.sleep(0.5)
+    st.session_state.pop("reading_job", None)
+    status.empty()
+    if job["error"] is not None:
+        st.error(t("Грешка при анализа: {error}", error=job["error"]))
+        return
+    res = job["result"]
+    blueprint_data, used_model = res if isinstance(res, tuple) else (res, None)
+    try:
+        apply_reading(job, blueprint_data, used_model)
+    except Exception as e:
+        st.error(t("Грешка при анализа: {error}", error=e))
+
 with tab1:
     st.header(t("1. Избор на начин за въвеждане на елементи"))
     
@@ -2088,7 +2228,7 @@ with tab1:
                     st.warning(t("⚠️ Моля, въведете Gemini API Key в страничното меню."))
                 else:
                     if st.button(t("🔍 Разчети чертежа с Vision AI"), type="primary", use_container_width=True,
-                                 key="read_blueprint"):
+                                 key="read_blueprint", disabled="reading_job" in st.session_state):
                         # пълните страници за Gemini се рисуват само тук, не при всеки клик
                         processed_img = pdf_bytes = None
                         if file_ok:
@@ -2100,67 +2240,11 @@ with tab1:
                             except Exception as e:
                                 st.error(t("Грешка при зареждането: {error}", error=e))
                         if processed_img or pdf_bytes:
-                            with st.spinner(t("Извличане на вертикални кофражни елементи...")):
-                                try:
-                                    res = analyze_blueprint(processed_img, api_key, model_choice=selected_model,
-                                                            notes_language=st.session_state.get("lang", "bg"),
-                                                            pdf_bytes=pdf_bytes, double_check=double_check)
-                                    if isinstance(res, tuple):
-                                        blueprint_data, used_model = res
-                                    else:
-                                        blueprint_data, used_model = res, selected_model
-
-                                    st.session_state["blueprint_data"] = blueprint_data
-                                    st.session_state["used_model"] = used_model
-                                    elements_list = blueprint_data.get("elements", [])
-                                    # откъде е всеки елемент - само бележка, не колона (потребителят, 20.11.2026)
-                                    sources = [SOURCE_NOTE_PREFIX + f"{e.get('name') or '?'}: {e.pop('source')}"
-                                               for e in elements_list if isinstance(e, dict) and e.get("source")]
-                                    for e in elements_list:
-                                        if isinstance(e, dict):
-                                            e.pop("source", None)
-                                    # местата в плана - за таб 2 (потребителят, 24.11.2026), не колона
-                                    st.session_state.setdefault("drawing_places", {})[drawing_file_key(drawing)] = [
-                                        {"type": e.get("type"), "name": e.get("name"), "places": e.pop("places", None)}
-                                        for e in elements_list if isinstance(e, dict)]
-
-                                    df_ai = columns_to_cm(pd.DataFrame(elements_list))
-                                    for col in DATA_COLUMNS:
-                                        if col not in df_ai.columns:
-                                            df_ai[col] = True if col in CLOSED_END_COLUMNS else None
-                                    # затворени краища от Gemini: false - краят опира в друг елемент (отворен);
-                                    # true и null (не се вижда) - затворен, както по подразбиране
-                                    for col in CLOSED_END_COLUMNS:
-                                        df_ai[col] = [str(v).lower() != "false" for v in df_ai[col]]
-                                    df_ai["drawing"] = drawing
-                                    groups = drawing_groups(st.session_state["edited_df"])
-                                    new_part = thickness_to_walls(df_ai)
-                                    if replace_drawing:   # на мястото на старите елементи на чертежа
-                                        groups = [(n, new_part if n == drawing else part) for n, part in groups]
-                                    else:
-                                        groups.append((drawing, new_part))
-                                    st.session_state["edited_df"] = join_drawing_groups(groups)
-                                    reset_table_editors()
-                                    save_current_project()   # платеното разчитане не се губи при F5
-                                    st.session_state.pop("excel_bytes", None)
-                                    st.success(t("✅ Готово! Разчетено с: **{model}**", model=used_model) + " " +
-                                               t("Чертеж „{name}“: {n} елемента - записани в проекта.",
-                                                 name=drawing, n=len(new_part)) + " " +
-                                               (t("Изпратен като PDF (с текста в него).") if pdf_bytes else
-                                                t("Изпратен като изображения на страниците.")) +
-                                               (" " + t("Качен през File API (голям файл) и изтрит след "
-                                                        "разчитането.") if blueprint_data.get("file_api") else ""))
-                                    # противоречия и несигурности в чертежа - потребителят проверява таблицата;
-                                    # показват се точно над таблица 1 (render_drawing_notes)
-                                    notes = list(blueprint_data.get("notes") or [])
-                                    if double_check:
-                                        notes += double_check_notes(blueprint_data.get("double_check") or [])
-                                    st.session_state.setdefault("drawing_notes", {})[drawing] = notes + sources
-                                    # самият чертеж - за фона в 3D плана (без ново качване) и с проекта
-                                    # в Google Drive (потребителят, 30.11.2026)
-                                    store_drawing_file(drawing, keep_drawing_file(drawing, uploaded_file))
-                                except Exception as e:
-                                    st.error(t("Грешка при анализа: {error}", error=e))
+                            start_reading(api_key, processed_img, pdf_bytes, selected_model, double_check, drawing,
+                                          replace_drawing, uploaded_file)
+                render_reading_job()
+        else:
+            render_reading_job()   # разчитане, пуснато преди файлът да е махнат от полето
         with uploaded_box:
             render_uploaded_drawings()
     else:
@@ -2996,10 +3080,53 @@ def floor_background(file, page):
             "cm_per_px": FLOOR_BG_WIDTH_CM / img.width, "shapes": shapes, "labels": labels}
 
 
-def floor_scale_changed(store, key):
-    """Мащаб 1:N на PDF чертежа -> см на пиксел (1 pt = 2,54 / 72 см на хартията)."""
+def floor_scale_changed(store, key, drawing=None):
+    """Мащаб 1:N на PDF чертежа -> см на пиксел (1 pt = 2,54 / 72 см на хартията); от полето (drawing) - и с проекта."""
     bg = store["bg"]
     bg["cm_per_px"] = bg["pt_per_px"] * 2.54 / 72 * st.session_state[key]
+    if drawing is not None:
+        save_floor_scale(store, drawing)
+
+
+def save_floor_scale(store, drawing):
+    """
+    Мащабът на фона - с проекта (потребителят, 02.12.2026, лист „3D план“): ширината на листа в см на етажа, само
+    когато е нагласен на ръка (➖ / ➕, полето 1:N, „Мащаб по кота“); равен на определения при зареждането - не.
+    """
+    bg = store["bg"]
+    pid = st.session_state.get("current_project")
+    if pid not in st.session_state["projects"]:
+        return
+    manual = abs(bg["cm_per_px"] / bg["base_cm_per_px"] - 1) > 1e-6
+    try:
+        projects_store.save_floor_scale(st.session_state["projects"], pid, drawing,
+                                        bg["w_px"] * bg["cm_per_px"] if manual else None)
+    except Exception as exc:  # noqa: BLE001 - мащабът остава в сесията
+        st.warning(t("⚠️ Мащабът на чертежа не можа да се запише: {error}", error=exc))
+
+
+def set_floor_bg_scale(store, drawing, cm_per_px):
+    """➖ / ➕ / ↺ в лентата и „📏 Мащаб по кота“: новият мащаб на фона (записва се); полето 1:N го следва при
+    следващото изпълнение (вече е начертано), изгледът остава."""
+    bg = store["bg"]
+    bg["cm_per_px"] = cm_per_px
+    if bg["pt_per_px"]:
+        store["scale_sync"] = round(cm_per_px / (bg["pt_per_px"] * 2.54 / 72), 1)
+    save_floor_scale(store, drawing)
+    store["keep_view"] = True
+    store.pop("pdf", None)   # готовият PDF е със стария мащаб
+
+
+def floor_bg_value(bg):
+    """Мащабът на фона за лентата: PDF - N от 1:N; картина - % от определения при зареждането."""
+    if bg["pt_per_px"]:
+        return round(bg["cm_per_px"] / (bg["pt_per_px"] * 2.54 / 72), 1)
+    return round(100 * bg["cm_per_px"] / bg["base_cm_per_px"], 1)
+
+
+def floor_bg_label(bg):
+    value = ui_num(floor_bg_value(bg))
+    return f"1:{value}" if bg["pt_per_px"] else f"{value} %"
 
 
 FLOOR_STANDARD_SCALES = (10, 20, 25, 50, 75, 100, 125, 150, 200, 250, 500, 1000)
@@ -3032,7 +3159,7 @@ def floor_auto_scale(store, scale_key, pieces, places):
         n = est / (bg["pt_per_px"] * 2.54 / 72)
         near = min(FLOOR_STANDARD_SCALES, key=lambda sc: abs(sc - n) / sc)
         n = near if abs(near - n) / near <= 0.08 else max(1, round(n))
-        st.session_state[scale_key] = n
+        st.session_state[scale_key] = float(n)
         floor_scale_changed(store, scale_key)
         bg["auto_scale"] = n
     else:
@@ -3428,40 +3555,57 @@ def render_floor_tab(df_calc, current):
                 store["bg"]["src"], store["bg"]["page"] = src, page
                 scale_key = f"floor_bg_scale_{fkey}"
                 if store["bg"]["pt_per_px"]:  # PDF - по мащаба 1:N (по подразбиране 1:50)
-                    st.session_state.setdefault(scale_key, 50)
+                    st.session_state.setdefault(scale_key, 50.0)
                     floor_scale_changed(store, scale_key)
                 if auto_on:   # мащабът - по елементите на чертежа
                     floor_auto_scale(store, scale_key, pieces, places)
+                store["bg"]["base_cm_per_px"] = store["bg"]["cm_per_px"]   # „↺“ - определеният при зареждането
+                saved_width = (current.get("floor_bg") or {}).get(drawing)
+                if saved_width:   # нагласеният на ръка - с проекта (потребителят, 02.12.2026)
+                    store["bg"]["cm_per_px"] = saved_width / store["bg"]["w_px"]
+                    if store["bg"]["pt_per_px"]:
+                        st.session_state[scale_key] = round(
+                            store["bg"]["cm_per_px"] / (store["bg"]["pt_per_px"] * 2.54 / 72), 1)
         if file is None:
             store["bg"] = None
         bg = store["bg"]
         if bg:
+            bg.setdefault("base_cm_per_px", bg["cm_per_px"])
             col_scale, col_known, col_op = st.columns(3)
             if bg["pt_per_px"]:
                 scale_key = f"floor_bg_scale_{fkey}"
-                col_scale.number_input(t("Мащаб на чертежа 1:"), min_value=1, step=1, key=scale_key,
-                                       on_change=floor_scale_changed, args=(store, scale_key),
+                if "scale_sync" in store:   # след ➖ / ➕ / ↺ / „Мащаб по кота“
+                    st.session_state[scale_key] = store.pop("scale_sync")
+                st.session_state[scale_key] = float(st.session_state.get(scale_key, 50.0))
+                col_scale.number_input(t("Мащаб на чертежа 1:"), min_value=1.0, step=0.1, format="%.1f",
+                                       key=scale_key, on_change=floor_scale_changed, args=(store, scale_key, drawing),
                                        help=t("Мащабът, в който е начертан листът (напр. 1:50). Сканиран лист "
                                               "може да е с друг размер - тогава задайте мащаба по кота."))
             col_known.number_input(t("Известна кота (см):"), min_value=1.0, value=1000.0, step=5.0,
                                    key=f"floor_known_{fkey}",
-                                   help=t("За „📏 Мащаб по кота“: кликнете двата края на тази кота върху чертежа."))
+                                   help=t("За „📏 По кота“: кликнете двата края на тази кота върху чертежа."))
             bg["opacity"] = col_op.slider(t("Видимост на фона"), 0.1, 1.0, 0.45, 0.05, key=f"floor_bg_op_{fkey}")
             if st.button(t("🙈 Скрий фона"), key=f"floor_bg_del_{fkey}"):
                 store["bg"], store["bg_off"] = None, True
                 st.rerun(scope="fragment")
             st.checkbox(t("Фонът в PDF-а (бледо, под елементите)"), value=True, key=f"floor_bg_pdf_{fkey}")
-            if bg.get("auto_scale"):
+            manual = abs(bg["cm_per_px"] / bg["base_cm_per_px"] - 1) > 1e-6
+            if manual:
+                st.caption(t("🗺️ Мащабът на чертежа е нагласен на ръка ({scale}) и се пази с проекта; „↺“ в "
+                             "оранжевата група над плана връща определения при зареждането.",
+                             scale=floor_bg_label(bg)))
+            elif bg.get("auto_scale"):
                 st.caption(t("📏 Мащабът е определен по елементите на чертежа: 1:{n}.", n=bg["auto_scale"])
                            if bg["pt_per_px"] else t("📏 Мащабът е определен по елементите на чертежа."))
-            st.caption(t("Ако елементите не съвпадат по размер с чертежа, натиснете „📏 Мащаб по кота“ в лентата над "
+            st.caption(t("Ако елементите не съвпадат по размер с чертежа, натиснете „📏 По кота“ в лентата над "
                          "плана и кликнете двата края на известна кота."))
 
     bg = store["bg"]
     bg_data = None
     if bg:
         bg_data = {"url": bg["url"], "w": bg["w_px"] * bg["cm_per_px"], "h": bg["h_px"] * bg["cm_per_px"],
-                   "opacity": bg.get("opacity", 0.45)}
+                   "opacity": bg.get("opacity", 0.45), "base_w": bg["w_px"] * bg["base_cm_per_px"],
+                   "pdf": bool(bg["pt_per_px"]), "n": floor_bg_value(bg)}
     ids = {p["id"] for p in pieces}
     # местата от чертежа (потребителят, 24.11.2026) - наново при друг фон, мащаб или елементи; преместените с
     # мишката остават
@@ -3526,7 +3670,9 @@ def render_floor_tab(df_calc, current):
         "select": store.get("sel"),
         "texts": {"rotl": t("↺ 90°"), "rotr": t("↻ 90°"), "angle": t("Ъгъл:"), "mir": t("⇋ Огледално"),
                   "fit": t("⤢ Целият план"),
-                  "calib": t("📏 Мащаб по кота"),
+                  "calib": t("📏 По кота"),
+                  "calibtip": t("Мащаб по кота: кликнете двата края на известна кота върху чертежа (полето "
+                                "„Известна кота (см)“ под плана)."),
                   "calib1": t("Кликнете в единия край на известната кота."),
                   "calib2": t("Кликнете в другия край на котата."),
                   "hint": t("Влачете елементите; клик върху елемент го избира."),
@@ -3535,7 +3681,12 @@ def render_floor_tab(df_calc, current):
                   "copied": t("Копиран: {name} - Ctrl+V го поставя там, където е мишката.", name="{name}"),
                   "multi": t("Избрани {n} - „🔗 Обедини“ вдясно ги обединява (Ctrl + клик - добави / махни).",
                              n="{n}"),
-                  "group": "🔗 {name}"},
+                  "group": "🔗 {name}",
+                  "bg": t("🗺️ Фон:"), "bgminus": "−", "bgplus": "+", "bgreset": "↺",
+                  "bgtip": t("Мащабът само на чертежа отдолу: − / + - с 1 % (със Shift - с 0,1 %). Елементите остават в "
+                             "истинските си размери - нагласете чертежа, докато бетонът му съвпадне с тях."),
+                  "bgresettip": t("Мащабът, определен при зареждането на чертежа"),
+                  "dec": "." if ui_lang() == "en" else ","},
     }
     col_plan, col_side = st.columns([5, 1])   # вдясно - „➕ Нов елемент“ и „✏️ Размери“
     with col_plan:
@@ -3558,9 +3709,24 @@ def render_floor_tab(df_calc, current):
             save_floor_positions(store, pieces, drawing)   # другите - в лист „3D план“
     measured = getattr(result, "calib", None)
     if measured and bg:
-        bg["cm_per_px"] *= st.session_state.get(f"floor_known_{fkey}", 1000.0) / measured
+        set_floor_bg_scale(store, drawing,
+                           bg["cm_per_px"] * st.session_state.get(f"floor_known_{fkey}", 1000.0) / measured)
+        st.rerun(scope="fragment")
+    action = getattr(result, "action", None) or {}
+    if bg and action.get("a") == "bg_scale" and action.get("w"):   # ➖ / ➕ - новата ширина на чертежа
+        base_w = bg["w_px"] * bg["base_cm_per_px"]
+        width = min(max(float(action["w"]), base_w / 10), base_w * 10)
+        set_floor_bg_scale(store, drawing, width / bg["w_px"])
+        st.rerun(scope="fragment")
+    if bg and action.get("a") == "bg_reset":
+        set_floor_bg_scale(store, drawing, bg["base_cm_per_px"])
         st.rerun(scope="fragment")
     render_floor_edit(store, pieces, drawing, fkey, result, bg_data["w"] if bg_data else ROW_WIDTH_CM, col_side)
+    if bg:
+        with col_side:
+            st.caption(t("🗺️ **Мащаб на чертежа:** − / + в оранжевата група „🗺️ Фон“ над плана сменят размера само на чертежа "
+                         "отдолу (със Shift - по-фино). Нагласете го, докато бетонът на чертежа съвпадне с елементите - "
+                         "пази се с проекта."))
 
     col_reset, col_lang, col_pdf = st.columns([1, 1, 1], vertical_alignment="bottom")
     if col_reset.button(t("↺ Подреди наново"), key=f"floor_reset_{fkey}",
