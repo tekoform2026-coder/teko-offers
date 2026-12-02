@@ -18,6 +18,8 @@ size, uploaded, notes, places}}; в архива - лист „Чертежи“
 потребителя, папка „TEKO Чертежи“, през негов Apps Script (AppsScriptDrive, use_drive). Без скрипт - само в сесията.
 Местата в 3D плана (30.11.2026): project["floor"] = {име на чертежа: {id на броя: {x, y, rot, mir}}} - само
 нагласените (преместени с мишката, след промяна от плана); в архива - лист „3D план“ (един ред = чертеж).
+Мащабът на фона (02.12.2026): project["floor_bg"] = {име на чертежа: ширината на листа в см на етажа} - само
+нагласеният на ръка (➖ / ➕, полето 1:N, „Мащаб по кота“); в лист „3D план“, колона „Ширина на фона (см)“.
 """
 import base64
 import json
@@ -77,7 +79,7 @@ def _now(now):
 
 
 def new_project(store, name, client="", project_date=None, std_height_cm=270, elements=None, now=None,
-                stock_layout=False, corrections=None, drawings=None, floor=None, takt=None):
+                stock_layout=False, corrections=None, drawings=None, floor=None, takt=None, floor_bg=None):
     """Създава празен проект и връща неговото id."""
     stamp = _now(now)
     pid = uuid.uuid4().hex
@@ -95,13 +97,14 @@ def new_project(store, name, client="", project_date=None, std_height_cm=270, el
         "takt": dict(takt or {}),
         "drawings": {name: dict(info) for name, info in (drawings or {}).items()},
         "floor": {name: dict(places) for name, places in (floor or {}).items()},
+        "floor_bg": dict(floor_bg or {}),
     }
     if _archive is not None:
         _archive.write_project(store[pid], with_elements=True)
         if store[pid]["drawings"]:
             _archive.write_drawings(pid, drawing_rows(store[pid]["drawings"]))
-        if store[pid]["floor"]:
-            _archive.write_floor(pid, floor_rows(store[pid]["floor"], stamp))
+        if store[pid]["floor"] or store[pid]["floor_bg"]:
+            _archive.write_floor(pid, floor_rows(store[pid]["floor"], stamp, store[pid]["floor_bg"]))
     return pid
 
 
@@ -167,7 +170,8 @@ def duplicate_project(store, pid, now=None):
     return new_project(store, src["name"] + COPY_SUFFIX, src["client"], src["date"],
                        src["std_height_cm"], src["elements"], now=now,
                        stock_layout=src.get("stock_layout", False), corrections=src.get("corrections"),
-                       drawings=src.get("drawings"), floor=src.get("floor"), takt=src.get("takt"))
+                       drawings=src.get("drawings"), floor=src.get("floor"), takt=src.get("takt"),
+                       floor_bg=src.get("floor_bg"))
 
 
 def delete_project(store, pid):
@@ -211,11 +215,14 @@ def rename_drawing(store, pid, old_name, new_name, now=None):
         drawings[new_name] = drawings.pop(old_name)
         if _archive is not None:
             _archive.write_drawings(pid, drawing_rows(drawings))
-    floor = project.setdefault("floor", {})
-    if old_name in floor and new_name not in floor:
-        floor[new_name] = floor.pop(old_name)
-        if _archive is not None:
-            _archive.write_floor(pid, floor_rows(floor, _now(now)))
+    floor, floor_bg = project.setdefault("floor", {}), project.setdefault("floor_bg", {})
+    moved = False
+    for saved in (floor, floor_bg):
+        if old_name in saved and new_name not in saved:
+            saved[new_name] = saved.pop(old_name)
+            moved = True
+    if moved and _archive is not None:
+        _archive.write_floor(pid, floor_rows(floor, _now(now), floor_bg))
 
 
 def remove_drawing(store, pid, name, now=None):
@@ -224,8 +231,10 @@ def remove_drawing(store, pid, name, now=None):
     Drive, ако друг проект не го ползва.
     """
     project = store[pid]
-    if project.setdefault("floor", {}).pop(name, None) is not None and _archive is not None:
-        _archive.write_floor(pid, floor_rows(project["floor"], _now(now)))
+    had_places = project.setdefault("floor", {}).pop(name, None) is not None
+    had_scale = project.setdefault("floor_bg", {}).pop(name, None) is not None
+    if (had_places or had_scale) and _archive is not None:
+        _archive.write_floor(pid, floor_rows(project["floor"], _now(now), project["floor_bg"]))
     info = project.setdefault("drawings", {}).pop(name, None)
     if info is None or _archive is None:
         return
@@ -251,8 +260,40 @@ def save_floor_positions(store, pid, drawing, positions, now=None):
     else:
         floor.pop(drawing, None)
     if _archive is not None:
-        _archive.write_floor_drawing(pid, drawing, text, _now(now))
+        _archive.write_floor_drawing(pid, drawing, text, _now(now), _bg_cell(project, drawing))
     return True
+
+
+def save_floor_scale(store, pid, drawing, width_cm, now=None):
+    """
+    Мащабът на фона в 3D плана (потребителят, 02.12.2026): ширината на листа в см на етажа; None - определеният при
+    зареждането (↺). В проекта и в лист „3D план“ (редът на чертежа, с местата), само при промяна.
+    """
+    project = store[pid]
+    floor_bg = project.setdefault("floor_bg", {})
+    width_cm = round(float(width_cm), 1) if width_cm else None
+    if floor_bg.get(drawing) == width_cm:
+        return
+    if width_cm:
+        floor_bg[drawing] = width_cm
+    else:
+        floor_bg.pop(drawing, None)
+    if _archive is not None:
+        text = _floor_cell(project.setdefault("floor", {}).get(drawing, {}))
+        _archive.write_floor_drawing(pid, drawing, text, _now(now), _bg_cell(project, drawing))
+
+
+def _bg_cell(project, drawing):
+    width = (project.get("floor_bg") or {}).get(drawing)
+    return width if width else ""
+
+
+def _bg_from_cell(value):
+    try:
+        width = float(str(value).replace(",", "."))
+    except (TypeError, ValueError):
+        return None
+    return width if width > 0 else None
 
 
 def _floor_pos(pos):
@@ -282,13 +323,14 @@ def _floor_from_cell(value):
     return places
 
 
-def floor_rows(floor, stamp):
-    """Местата на проекта -> редове за лист „3D план“ (без project_id и Ред №)."""
+def floor_rows(floor, stamp, floor_bg=None):
+    """Местата и мащабът на фона на проекта -> редове за лист „3D план“ (без project_id и Ред №)."""
+    floor_bg = floor_bg or {}
     rows = []
-    for name, places in floor.items():
-        text = _floor_cell(places)
-        if text:
-            rows.append([name, text, stamp.isoformat(timespec="seconds")])
+    for name in dict.fromkeys([*floor, *floor_bg]):
+        text = _floor_cell(floor.get(name, {}))
+        if text or floor_bg.get(name):
+            rows.append([name, text, stamp.isoformat(timespec="seconds"), floor_bg.get(name) or ""])
     return rows
 
 
@@ -500,7 +542,7 @@ DRAWINGS_HEADER = ["project_id", "Ред №", "Чертеж", "Файл в Driv
                    "Качен", "Забележки", "Места"]
 # Местата в 3D плана (потребителят, 30.11.2026) - един ред = чертеж на проект ("" - въведените ръчно)
 FLOOR_SHEET = "3D план"
-FLOOR_HEADER = ["project_id", "Ред №", "Чертеж", "Места", "Последна промяна"]
+FLOOR_HEADER = ["project_id", "Ред №", "Чертеж", "Места", "Последна промяна", "Ширина на фона (см)"]
 
 
 class GoogleSheetsArchive:
@@ -551,12 +593,15 @@ class GoogleSheetsArchive:
         for row in self._values(self.drawings):
             row = list(row) + [""] * (len(DRAWINGS_HEADER) - len(row))
             drawings_by_project.setdefault(row[0], []).append(row)
-        floor_by_project = {}
+        floor_by_project, floor_bg_by_project = {}, {}
         for row in self._values(self.floor):
             row = list(row) + [""] * (len(FLOOR_HEADER) - len(row))
             places = _floor_from_cell(row[3])
             if places:
                 floor_by_project.setdefault(row[0], {})[str(row[2])] = places
+            width = _bg_from_cell(row[5])
+            if width:
+                floor_bg_by_project.setdefault(row[0], {})[str(row[2])] = width
         store = {}
         for row in self._values(self.projects):
             row = list(row) + [""] * (len(PROJECT_HEADER) - len(row))
@@ -577,6 +622,7 @@ class GoogleSheetsArchive:
                 "drawings": _drawings_from_rows(
                     [r[2:len(DRAWINGS_HEADER)] for r in sorted(drawings_by_project.get(pid, []), key=lambda r: r[1])]),
                 "floor": floor_by_project.get(pid, {}),
+                "floor_bg": floor_bg_by_project.get(pid, {}),
             }
         return store
 
@@ -612,21 +658,22 @@ class GoogleSheetsArchive:
         """Местата в 3D плана на всички чертежи на проекта - наново (редовете от floor_rows)."""
         self._replace_project_rows(self.floor, pid, rows)
 
-    def write_floor_drawing(self, pid, drawing, text, modified):
-        """Местата на един чертеж - само неговият ред (при всяко преместване); празно - редът се маха."""
+    def write_floor_drawing(self, pid, drawing, text, modified, bg=""):
+        """Местата и мащабът на фона на един чертеж - само неговият ред (при всяко преместване); без двете - редът
+        се маха."""
         rows = self.floor.get_all_values()
         number = next((i + 1 for i, r in enumerate(rows) if i > 0 and r and r[0] == pid
                        and (r[2] if len(r) > 2 else "") == drawing), None)
-        if not text:
+        if not text and not bg:
             if number is not None:
                 self.floor.delete_rows(number, number)
             return
         stamp = modified.isoformat(timespec="seconds")
         if number is not None:
-            self.floor.update(values=[[text, stamp]], range_name=f"D{number}", value_input_option="RAW")
+            self.floor.update(values=[[text, stamp, bg]], range_name=f"D{number}", value_input_option="RAW")
         else:
             order = 1 + sum(1 for r in rows[1:] if r and r[0] == pid)
-            self.floor.append_rows([[pid, order, drawing, text, stamp]], value_input_option="RAW")
+            self.floor.append_rows([[pid, order, drawing, text, stamp, bg]], value_input_option="RAW")
 
     def drawing_file_used(self, file_id):
         """Файлът в Drive е на някой чертеж (и на изтрит проект)."""
