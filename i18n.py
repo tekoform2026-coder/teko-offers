@@ -207,20 +207,14 @@ EN = {
     "Чертеж (PDF или картина):": "Drawing (PDF or image):",
     "Страница:": "Page:",
     "Мащаб на чертежа 1:": "Drawing scale 1:",
-    "Мащабът, в който е начертан листът (напр. 1:50). Сканиран лист може да е с друг размер - тогава задайте "
-    "мащаба по кота.": "The scale of the sheet (e.g. 1:50). A scanned sheet may have a different size - then set "
-                       "the scale by a dimension.",
-    "Известна кота (см):": "Known dimension (cm):",
-    "За „📏 По кота“: кликнете двата края на тази кота върху чертежа.":
-        "For “📏 By dimension”: click both ends of this dimension on the drawing.",
+    "Мащабът, в който е начертан листът (напр. 1:50). Сканиран лист може да е с друг размер - тогава го "
+    "нагласете с − / + в групата „🗺️ Фон“ над плана.":
+        "The scale of the sheet (e.g. 1:50). A scanned sheet may have a different size - then adjust it with − / + in "
+        "the “🗺️ Background” group above the plan.",
     "Видимост на фона": "Background visibility",
     "🙈 Скрий фона": "🙈 Hide the background",
     "🖼️ Покажи фона": "🖼️ Show the background",
     "Фонът в PDF-а (бледо, под елементите)": "The background in the PDF (faint, under the elements)",
-    "Ако елементите не съвпадат по размер с чертежа, натиснете „📏 По кота“ в лентата над плана и кликнете "
-    "двата края на известна кота.":
-        "If the elements do not match the drawing in size, press “📏 By dimension” in the bar above the plan "
-        "and click both ends of a known dimension.",
     "Влачете елементите с мишката до мястото им (приблизително е достатъчно). Клик върху елемент го избира: "
     "кръгчето над него го върти под всякакъв ъгъл (през 5°, със Shift - през 1°), „Ъгъл“ - точен ъгъл, "
     "„↺ 90°“ / „↻ 90°“ (или клавиш R) - на 90°, „⇋ Огледално“ (или M) го обръща. Колелцето приближава, влачене на "
@@ -238,8 +232,6 @@ EN = {
     "Ъгъл:": "Angle:",
     "⇋ Огледално": "⇋ Mirror",
     "⤢ Целият план": "⤢ Whole plan",
-    "Кликнете в единия край на известната кота.": "Click one end of the known dimension.",
-    "Кликнете в другия край на котата.": "Click the other end of the dimension.",
     "Влачете елементите; клик върху елемент го избира.": "Drag the elements; a click on an element selects it.",
     "Избран: {name} - кръгчето го върти.": "Selected: {name} - the circle rotates it.",
     "✅ Таблицата с кофражни елементи е обновена и проектът е записан.": "✅ The formwork elements table is updated and the project is saved.",
@@ -356,20 +348,20 @@ EN = {
     "⏹ Спри разчитането": "⏹ Stop reading",
     # мащабът на чертежа в 3D плана - ➖ / ➕ / ↺ (02.12.2026)
     "🗺️ Фон:": "🗺️ Background:",
-    "📏 По кота": "📏 By dimension",
-    "Мащаб по кота: кликнете двата края на известна кота върху чертежа (полето „Известна кота (см)“ под плана).":
-        "Scale by dimension: click both ends of a known dimension on the drawing (the “Known dimension (cm)” field "
-        "below the plan).",
-    "Мащабът само на чертежа отдолу: − / + - с 1 % (със Shift - с 0,1 %). Елементите остават в истинските си "
-    "размери - нагласете чертежа, докато бетонът му съвпадне с тях.":
-        "The scale of the drawing underneath only: − / + - by 1 % (with Shift - by 0.1 %). The elements keep their real "
-        "size - adjust the drawing until its concrete matches them.",
+    "Мащабът само на чертежа отдолу: − / + - с 1 % (със Shift - с 0,1 %), само на екрана; „💾 Запази мащаба“ го "
+    "записва. Елементите остават в истинските си размери - нагласете чертежа, докато бетонът му съвпадне с тях.":
+        "The scale of the drawing underneath only: − / + - by 1 % (with Shift - by 0.1 %), on screen only; “💾 Save "
+        "scale” saves it. The elements keep their real size - adjust the drawing until its concrete matches them.",
+    "💾 Запази мащаба": "💾 Save scale",
+    "Записва мащаба с проекта; елементите остават, където са.":
+        "Saves the scale with the project; the elements stay where they are.",
     "Мащабът, определен при зареждането на чертежа": "The scale determined when the drawing was loaded",
     "🗺️ **Мащаб на чертежа:** − / + в оранжевата група „🗺️ Фон“ над плана сменят размера само на чертежа отдолу (със Shift - "
-    "по-фино). Нагласете го, докато бетонът на чертежа съвпадне с елементите - пази се с проекта.":
+    "по-фино), само на екрана. Нагласете го, докато бетонът на чертежа съвпадне с елементите, и натиснете „💾 Запази "
+    "мащаба“ - пази се с проекта, елементите остават, където са.":
         "🗺️ **Drawing scale:** − / + in the orange “🗺️ Background” group above the plan change the size of the drawing underneath only "
-        "(with Shift - finer). Adjust it until the concrete of the drawing matches the elements - it is saved with the "
-        "project.",
+        "(with Shift - finer), on screen only. Adjust it until the concrete of the drawing matches the elements and press "
+        "“💾 Save scale” - it is saved with the project, the elements stay where they are.",
     "🗺️ Мащабът на чертежа е нагласен на ръка ({scale}) и се пази с проекта; „↺“ в оранжевата група над плана връща "
     "определения при зареждането.":
         "🗺️ The drawing scale is set by hand ({scale}) and saved with the project; “↺” in the orange group above the plan "
