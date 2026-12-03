@@ -42,7 +42,7 @@ def generate_word_offer(client_name, project_name, offer_date, offer_type, price
     BLUE_COLOR = RGBColor(0, 51, 102)
     BLUE_HEX = "003366"
 
-    is_sale = ("закуп" in offer_type.lower() or "продажба" in offer_type.lower())
+    is_sale = any(w in offer_type.lower() for w in ("покуп", "закуп", "продажба"))
 
     p_logo = doc.add_paragraph()
     p_logo.paragraph_format.space_before = Pt(0)
