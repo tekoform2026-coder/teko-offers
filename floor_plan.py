@@ -175,7 +175,7 @@ def default_positions(pieces, positions=None, top_cm=0.0, row_width_cm=ROW_WIDTH
             continue
         if x > 0 and x + p["w"] > row_width_cm:
             x, y, row_h = 0.0, y - row_h - GAP_CM, 0.0
-        positions[p["id"]] = {"x": _snap(x + p["w"] / 2), "y": _snap(y - p["h"] / 2), "rot": 0, "mir": False}
+        positions[p["id"]] = {**_snap_concrete(p, x + p["w"] / 2, y - p["h"] / 2), "rot": 0, "mir": False}
         x += p["w"] + GAP_CM
         row_h = max(row_h, p["h"])
     return positions
@@ -183,6 +183,16 @@ def default_positions(pieces, positions=None, top_cm=0.0, row_width_cm=ROW_WIDTH
 
 def _snap(v):
     return round(v / SNAP_CM) * SNAP_CM
+
+
+def _snap_concrete(piece, x, y):
+    """Центърът (x, y) без завъртане, така че ъгълът на бетона да е през 5 см (както snapShift() в JS)."""
+    poly = piece.get("poly") or []
+    if not poly:
+        return {"x": _snap(x), "y": _snap(y)}
+    x0 = x - piece["cx"] + min(px for px, _py in poly)
+    y0 = y - piece["cy"] + min(py for _px, py in poly)
+    return {"x": round(x + _snap(x0) - x0, 3), "y": round(y + _snap(y0) - y0, 3)}
 
 
 # ---------- Промени от плана (потребителят, 24.11.2026) ----------
@@ -1461,7 +1471,6 @@ FLOOR_CSS = """
 .fp-handle-line { stroke: #1565c0; stroke-dasharray: 4 3; pointer-events: none; }
 .fp-handle { fill: #fff; stroke: #1565c0; cursor: grab; }
 .fp-handle:hover { fill: #ffe9a8; }
-.fp-calib { stroke: #e53935; fill: #e53935; }
 /* мащабът на чертежа отдолу (потребителят, 02.12.2026): оранжевата група в лентата и рамката на чертежа; докато
    мишката е над групата - рамката е по-дебела, а елементите бледи (ясно е, че се пипа чертежът) */
 /* сбита - на първия ред до „⤢ Целият план“ (потребителят, 02.12.2026, снимка 40) */
@@ -1471,6 +1480,12 @@ FLOOR_CSS = """
 .fp-bgs-v { font-size: 12px; font-weight: 600; min-width: 40px; text-align: center; color: #b45309; }
 .fp-bar .fp-bgs button { border-color: #f0a35e; padding: 2px 6px; font-size: 12px; }
 .fp-bar .fp-bgs button:hover { border-color: #ef6c00; background: #ffe7cc; }
+/* незапазен мащаб (потребителят, 03.12.2026): − / + / ↺ - само на екрана, „💾 Запази мащаба“ го записва */
+.fp-bgs.unsaved .fp-bgs-v { color: #c62828; }
+.fp-bar .fp-bgs button[data-a="bgsave"] { display: none; background: #ef6c00; border-color: #ef6c00; color: #fff;
+                                          font-weight: 600; }
+.fp-bar .fp-bgs.unsaved button[data-a="bgsave"] { display: inline-block; }
+.fp-bar .fp-bgs button[data-a="bgsave"]:hover { background: #c75a00; }
 .fp-bg-frame { fill: none; stroke: #ef6c00; stroke-width: 1.5px; stroke-dasharray: 8 5; pointer-events: none; }
 .fp-root.bgfocus .fp-bg-frame { stroke-width: 3px; }
 .fp-root.bgfocus .fp-piece, .fp-root.bgfocus .fp-label { opacity: 0.3; }
@@ -1497,6 +1512,33 @@ function pieceTransform(p, pos) {
          `translate(${-p.cx},${-p.cy})`;
 }
 
+// прилепване през 5 см (потребителят, 03.12.2026): ъгълът на бетона, не центърът - иначе при размер като
+// П 215 (центърът на 102,5 от стената) двата елемента не могат да се подравнят и при „Обедини“ остава 2,5 см
+// (дъска); под ъгъл, различен от 0 / 90 / 180 / 270° - центърът. [dx, dy] - преместването на етажа (y нагоре)
+function snapShift(p, pos) {
+  const rot = norm(pos.rot || 0);
+  if (Math.abs(rot - Math.round(rot / 90) * 90) > 1e-6 || !p.poly || !p.poly.length)
+    return [Math.round(pos.x / SNAP) * SNAP - pos.x, Math.round(pos.y / SNAP) * SNAP - pos.y];
+  const a = rot * Math.PI / 180, c = Math.round(Math.cos(a)), s = Math.round(Math.sin(a)), m = pos.mir ? -1 : 1;
+  let x0 = Infinity, y0 = Infinity;
+  for (const [x, y] of p.poly) {
+    const dx = (x - p.cx) * m, dy = y - p.cy;
+    x0 = Math.min(x0, pos.x + c * dx - s * dy);
+    y0 = Math.min(y0, pos.y + s * dx + c * dy);
+  }
+  return [Math.round(x0 / SNAP) * SNAP - x0, Math.round(y0 / SNAP) * SNAP - y0];
+}
+
+// до 0,001 см - иначе от плаващата запетая остава 192,4997 вместо 192,5
+const mm3 = (v) => Math.round(v * 1000) / 1000;
+
+// прилепва елемента (обединения - целия, със същото преместване, частите остават допрени)
+function snapPiece(root, id) {
+  const S = root.__s, ids = members(S, id);
+  const [dx, dy] = snapShift(S.byId[id], S.pos[id]);
+  for (const i of ids) { S.pos[i].x = mm3(S.pos[i].x + dx); S.pos[i].y = mm3(S.pos[i].y + dy); place(root, i); }
+}
+
 function worldSize(p, pos) {
   const a = (pos.rot || 0) * Math.PI / 180, c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a));
   return [c * p.w + s * p.h, s * p.w + c * p.h];
@@ -1520,13 +1562,13 @@ function build(parent) {
       <button data-a="mir"></button><button data-a="fit"></button><span class="fp-sep"></span>
       <span class="fp-bgs"><span class="fp-bgs-t"></span><button data-a="bgminus"></button>
         <span class="fp-bgs-v"></span><button data-a="bgplus"></button><button data-a="bgreset"></button>
-        <button data-a="calib"></button></span><span class="fp-sep"></span>
+        <button data-a="bgsave"></button></span><span class="fp-sep"></span>
       <button data-a="copy"></button><button data-a="paste"></button>
       <button data-a="del"></button><span class="fp-hint"></span></div></div>`;
   const svg = el("svg", { class: "fp-svg" });
   root.querySelector(".fp-wrap").appendChild(svg);
   parent.appendChild(root);
-  const S = { pos: {}, token: null, sel: null, view: null, drag: null, pan: null, turn: null, calib: null, fs: 20,
+  const S = { pos: {}, token: null, sel: null, view: null, drag: null, pan: null, turn: null, fs: 20,
               mouse: null, inside: false, multi: [] };
   root.__s = S;
 
@@ -1535,7 +1577,10 @@ function build(parent) {
     p.x = evt.clientX; p.y = evt.clientY;
     return p.matrixTransform(svg.getScreenCTM().inverse());
   };
-  const commit = () => S.api.setStateValue("positions", JSON.parse(JSON.stringify(S.pos)));
+  const commit = () => {
+    keep(S).pos = JSON.parse(JSON.stringify(S.pos));   // за ново построяване със старите данни - виж по-долу
+    S.api.setStateValue("positions", JSON.parse(JSON.stringify(S.pos)));
+  };
   root.__commit = commit;
 
   root.querySelector(".fp-bar").addEventListener("click", (evt) => {
@@ -1543,13 +1588,15 @@ function build(parent) {
     if (a === "rotl" || a === "rotr" || a === "mir") act(root, a);
     else if (a === "copy" || a === "paste" || a === "del") edit(root, a, false);
     else if (a === "fit") { S.view = null; keep(S).view = null; draw(root); }
-    else if (a === "calib") { S.calib = S.calib ? null : []; draw(root); }
     else if (a === "bgminus" || a === "bgplus") {
       const step = evt.shiftKey ? 1.001 : 1.01;   // 1 % (със Shift - 0,1 %)
-      const w = (S.bgW || S.data.bg.w) * (a === "bgplus" ? step : 1 / step);
-      bgScale(root, w, { a: "bg_scale", w });
+      bgScale(root, (S.bgW || S.data.bg.w) * (a === "bgplus" ? step : 1 / step));
     }
-    else if (a === "bgreset") bgScale(root, S.data.bg.base_w, { a: "bg_reset" });
+    else if (a === "bgreset") bgScale(root, S.data.bg.base_w);
+    else if (a === "bgsave" && S.bgW) {   // едно изпращане за всички − / + / ↺ досега
+      const reset = Math.abs(S.bgW / S.data.bg.base_w - 1) < 1e-9;
+      S.api.setTriggerValue("action", reset ? { a: "bg_reset" } : { a: "bg_scale", w: S.bgW });
+    }
   });
   const bgs = root.querySelector(".fp-bgs");
   bgs.addEventListener("pointerenter", () => root.classList.add("bgfocus"));
@@ -1559,6 +1606,7 @@ function build(parent) {
     const v = parseFloat(angle.value.replace(",", "."));
     if (!S.sel || !isFinite(v)) { updateBar(root); return; }
     turnGroup(root, groupBase(S, S.sel), v - (S.pos[S.sel].rot || 0));
+    snapPiece(root, S.sel);
     commit();
   });
   angle.addEventListener("keydown", (evt) => { if (evt.key === "Enter") angle.blur(); });
@@ -1582,17 +1630,6 @@ function build(parent) {
     root.focus();
     S.down = null;
     const p = pt(evt);
-    if (S.calib) {
-      S.calib.push([p.x, -p.y]);
-      if (S.calib.length === 2) {
-        const [a, b] = S.calib;
-        const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
-        S.calib = null;
-        if (d > 0) S.api.setTriggerValue("calib", d);
-      }
-      draw(root);
-      return;
-    }
     svg.setPointerCapture(evt.pointerId);
     if (evt.target.classList.contains("fp-handle") && S.sel) {
       S.turn = { id: S.sel, moved: false, base: groupBase(S, S.sel) };
@@ -1645,12 +1682,9 @@ function build(parent) {
     }
   });
   const up = () => {
-    if (S.turn && S.turn.moved) commit();
+    if (S.turn && S.turn.moved) { snapPiece(root, S.turn.id); commit(); }
     if (S.drag && S.drag.moved) {
-      // прилепва през 5 см - обединеният елемент с едно и също преместване (частите остават допрени)
-      const pos = S.pos[S.drag.id];
-      const dx = Math.round(pos.x / SNAP) * SNAP - pos.x, dy = Math.round(pos.y / SNAP) * SNAP - pos.y;
-      for (const i of S.drag.ids) { S.pos[i].x += dx; S.pos[i].y += dy; place(root, i); }
+      snapPiece(root, S.drag.id);   // прилепва през 5 см по бетона
       commit();
     }
     // изборът - към Python (полетата на избрания елемент под плана), след пускането - не по време на влаченето
@@ -1676,14 +1710,14 @@ function build(parent) {
   return root;
 }
 
-// мащабът на чертежа отдолу (потребителят, 02.12.2026): новата ширина на чертежа (см на етажа) - веднага на екрана,
-// около средата на изгледа (чертежът е от точка 0, 0 нагоре и надясно); програмата записва последната (при бързи
-// кликове - само тя) и поставя наново елементите по чертежа
-function bgScale(root, w, msg) {
+// мащабът на чертежа отдолу (потребителят, 02.12.2026): новата ширина на чертежа (см на етажа) - само на екрана,
+// около средата на изгледа (чертежът е от точка 0, 0 нагоре и надясно); към програмата - едва с „💾 Запази мащаба“
+// (потребителят, 03.12.2026 - всяко натискане презареждаше плана, а при бързи кликове се връщаше старият мащаб)
+function bgScale(root, w) {
   const S = root.__s, bg = S.data.bg;
   if (!bg || !(w > 0)) return;
   const f = w / (S.bgW || bg.w), v = S.view;
-  S.bgW = w;
+  S.bgW = keep(S).bgW = w;
   const cx = v.x + v.w / 2, cy = v.y + v.h / 2;
   v.x = cx * f - v.w / 2; v.y = cy * f - v.h / 2;
   keep(S).view = { ...v };
@@ -1694,7 +1728,6 @@ function bgScale(root, w, msg) {
     n.setAttribute("width", w); n.setAttribute("height", h); n.setAttribute("y", -h);
   });
   updateBar(root);
-  S.api.setTriggerValue("action", msg);
 }
 
 function bgLabel(S) {
@@ -1752,6 +1785,7 @@ function toggleMulti(root, id) {
 function select(root, id, send = true) {
   const S = root.__s;
   S.sel = id;
+  keep(S).sel = id;
   const svg = root.querySelector("svg");
   svg.querySelectorAll(".fp-piece").forEach((n) => n.classList.toggle("sel", n.dataset.id === id));
   if (id) place(root, id);
@@ -1777,8 +1811,9 @@ function edit(root, a, key) {
   if (!id || !S.byId[id]) return;
   const src = S.pos[id];
   let [x, y] = key && S.inside && S.mouse ? S.mouse : [src.x + 50, src.y - 50];
-  x = Math.round(x / SNAP) * SNAP;
-  y = Math.round(y / SNAP) * SNAP;
+  const [dx, dy] = snapShift(S.byId[id], { x, y, rot: src.rot || 0, mir: !!src.mir });
+  x = mm3(x + dx);
+  y = mm3(y + dy);
   S.api.setTriggerValue("action", { a: "paste", id, x, y, rot: src.rot || 0, mir: !!src.mir });
 }
 
@@ -1786,8 +1821,11 @@ function act(root, a) {
   const S = root.__s;
   if (!S.sel || !S.pos[S.sel]) return;
   const pos = S.pos[S.sel];
-  if (a === "rotl" || a === "rotr") turnGroup(root, groupBase(S, S.sel), a === "rotl" ? 90 : -90);
-  else if (!S.byId[S.sel].group) { pos.mir = !pos.mir; place(root, S.sel); }
+  if (a === "rotl" || a === "rotr") {
+    turnGroup(root, groupBase(S, S.sel), a === "rotl" ? 90 : -90);
+    snapPiece(root, S.sel);   // след завъртането бетонът - пак на мрежата
+  }
+  else if (!S.byId[S.sel].group) { pos.mir = !pos.mir; snapPiece(root, S.sel); }
   else return;   // обединен елемент - без огледално (частите ще се разместят)
   root.__commit();
 }
@@ -1886,17 +1924,19 @@ function rescale(root) {
 function updateBar(root) {
   const S = root.__s, T = S.data.texts;
   const b = (a) => root.querySelector(`button[data-a="${a}"]`);
-  for (const a of ["rotl", "rotr", "mir", "fit", "calib", "copy", "paste", "del", "bgminus", "bgplus", "bgreset"])
+  for (const a of ["rotl", "rotr", "mir", "fit", "copy", "paste", "del", "bgminus", "bgplus", "bgreset",
+                   "bgsave"])
     b(a).textContent = T[a];
   const bgs = root.querySelector(".fp-bgs");
   bgs.style.display = S.data.bg ? "" : "none";
   bgs.title = T.bgtip;
   b("bgreset").title = T.bgresettip;
-  b("calib").title = T.calibtip;
   if (S.data.bg) {
     root.querySelector(".fp-bgs-t").textContent = T.bg;
     root.querySelector(".fp-bgs-v").textContent = bgLabel(S);
     b("bgreset").disabled = Math.abs((S.bgW || S.data.bg.w) / S.data.bg.base_w - 1) < 1e-6;
+    bgs.classList.toggle("unsaved", !!S.bgW && Math.abs(S.bgW / S.data.bg.w - 1) > 1e-9);
+    b("bgsave").title = T.bgsavetip;
   }
   const K = keep(S);
   if (K.clip && !S.byId[K.clip]) K.clip = null;
@@ -1907,11 +1947,7 @@ function updateBar(root) {
   b("rotl").disabled = b("rotr").disabled = b("mir").disabled = angle.disabled = !S.sel;
   if (S.sel && S.byId[S.sel] && S.byId[S.sel].group) b("mir").disabled = true;
   if (!S.sel) angle.value = "";
-  b("calib").style.display = S.data.bg ? "" : "none";
-  b("calib").classList.toggle("on", !!S.calib);
-  root.querySelector(".fp-hint").textContent = S.calib
-    ? (S.calib.length ? T.calib2 : T.calib1)
-    : S.multi.length ? (T.multi || "").replace("{n}", S.multi.length)
+  root.querySelector(".fp-hint").textContent = S.multi.length ? (T.multi || "").replace("{n}", S.multi.length)
     : K.clip ? T.copied.replace("{name}", S.byId[K.clip]?.label || "")
     : (S.sel ? T.selected.replace("{name}", S.byId[S.sel]?.label || "") : T.hint);
   if (!S.sel) {
@@ -1994,10 +2030,6 @@ function draw(root) {
   svg.appendChild(el("line", { class: "fp-handle-line", "vector-effect": "non-scaling-stroke", "stroke-width": 1.5 }));
   svg.appendChild(el("circle", { class: "fp-handle", r: S.fs * 0.55, "vector-effect": "non-scaling-stroke",
                                  "stroke-width": 2 }));
-  if (S.calib && S.calib.length) {
-    const [a] = S.calib;
-    svg.appendChild(el("circle", { class: "fp-calib", cx: a[0], cy: -a[1], r: S.fs / 3 }));
-  }
   D.pieces.forEach((p) => place(root, p.id));
   labelState(root);
   updateBar(root);
@@ -2011,13 +2043,21 @@ export default function (component) {
   const S = root.__s;
   S.api = { setStateValue, setTriggerValue };
   if (S.token !== data.token) {
-    S.pos = JSON.parse(JSON.stringify(data.positions || {}));
-    S.token = data.token;
     S.data = data;
-    S.bgW = null;   // ширината на чертежа - новата от програмата
+    const K = keep(S);
+    // същите данни (потребителят, 03.12.2026): Streamlit понякога строи компонента наново след местене - със
+    // старите данни; тогава последните места, изгледът, изборът и незапазеният мащаб са тези отпреди (иначе
+    // елементът се връщаше на старото място и изгледът се сменяше)
+    const same = K.token === data.token;
+    S.pos = JSON.parse(JSON.stringify(data.positions || {}));
+    if (same && K.pos) for (const id in K.pos) if (id in S.pos) S.pos[id] = { ...K.pos[id] };
+    S.token = K.token = data.token;
+    if (!same) K.pos = K.bgW = null;
+    S.bgW = same ? K.bgW || null : null;   // ширината на чертежа - новата от програмата
     // след промяна в таблицата - същият изглед и изборът (новият или копираният елемент)
-    S.view = data.keep_view && keep(S).view ? { ...keep(S).view } : null;
-    S.sel = data.select || null;
+    S.view = (data.keep_view || same) && K.view ? { ...K.view } : null;
+    S.sel = same && K.sel !== undefined ? K.sel : data.select || null;
+    if (S.sel && !data.pieces.some((p) => p.id === S.sel)) S.sel = null;
     S.multi = [];
   } else {
     for (const id in data.positions) if (!(id in S.pos)) S.pos[id] = { ...data.positions[id] };
