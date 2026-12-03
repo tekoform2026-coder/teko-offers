@@ -2909,7 +2909,7 @@ def render_stock_tab(df_calc):
 # Елементите на един чертеж се подреждат с мишката в изглед отгоре (приблизително) и се чертаят заедно в 3D -
 # отделен PDF. Местата се пазят само докато страницата е отворена (не се записват в архива).
 FLOOR_BG_MAX_PX = 2400  # чертежът като фон - най-много толкова пиксела по дългата страна
-FLOOR_BG_WIDTH_CM = 3000  # картина без мащаб - приема се толкова широка, докато не се зададе мащаб по кота
+FLOOR_BG_WIDTH_CM = 3000  # картина без мащаб - приема се толкова широка, докато не се нагласи с − / +
 
 
 def floor_pieces(df_part):
@@ -3091,7 +3091,7 @@ def floor_scale_changed(store, key, drawing=None):
 def save_floor_scale(store, drawing):
     """
     Мащабът на фона - с проекта (потребителят, 02.12.2026, лист „3D план“): ширината на листа в см на етажа, само
-    когато е нагласен на ръка (➖ / ➕, полето 1:N, „Мащаб по кота“); равен на определения при зареждането - не.
+    когато е нагласен на ръка (➖ / ➕, полето 1:N); равен на определения при зареждането - не.
     """
     bg = store["bg"]
     pid = st.session_state.get("current_project")
@@ -3106,7 +3106,7 @@ def save_floor_scale(store, drawing):
 
 
 def set_floor_bg_scale(store, drawing, cm_per_px):
-    """➖ / ➕ / ↺ в лентата и „📏 Мащаб по кота“: новият мащаб на фона (записва се); полето 1:N го следва при
+    """„💾 Запази мащаба“ (➖ / ➕ / ↺ в лентата): новият мащаб на фона (записва се); полето 1:N го следва при
     следващото изпълнение (вече е начертано), изгледът остава."""
     bg = store["bg"]
     bg["cm_per_px"] = cm_per_px
@@ -3571,19 +3571,17 @@ def render_floor_tab(df_calc, current):
         bg = store["bg"]
         if bg:
             bg.setdefault("base_cm_per_px", bg["cm_per_px"])
-            col_scale, col_known, col_op = st.columns(3)
+            col_scale, col_op = st.columns(2)
             if bg["pt_per_px"]:
                 scale_key = f"floor_bg_scale_{fkey}"
-                if "scale_sync" in store:   # след ➖ / ➕ / ↺ / „Мащаб по кота“
+                if "scale_sync" in store:   # след „💾 Запази мащаба“
                     st.session_state[scale_key] = store.pop("scale_sync")
                 st.session_state[scale_key] = float(st.session_state.get(scale_key, 50.0))
                 col_scale.number_input(t("Мащаб на чертежа 1:"), min_value=1.0, step=0.1, format="%.1f",
                                        key=scale_key, on_change=floor_scale_changed, args=(store, scale_key, drawing),
                                        help=t("Мащабът, в който е начертан листът (напр. 1:50). Сканиран лист "
-                                              "може да е с друг размер - тогава задайте мащаба по кота."))
-            col_known.number_input(t("Известна кота (см):"), min_value=1.0, value=1000.0, step=5.0,
-                                   key=f"floor_known_{fkey}",
-                                   help=t("За „📏 По кота“: кликнете двата края на тази кота върху чертежа."))
+                                              "може да е с друг размер - тогава го нагласете с − / + в групата "
+                                              "„🗺️ Фон“ над плана."))
             bg["opacity"] = col_op.slider(t("Видимост на фона"), 0.1, 1.0, 0.45, 0.05, key=f"floor_bg_op_{fkey}")
             if st.button(t("🙈 Скрий фона"), key=f"floor_bg_del_{fkey}"):
                 store["bg"], store["bg_off"] = None, True
@@ -3597,8 +3595,6 @@ def render_floor_tab(df_calc, current):
             elif bg.get("auto_scale"):
                 st.caption(t("📏 Мащабът е определен по елементите на чертежа: 1:{n}.", n=bg["auto_scale"])
                            if bg["pt_per_px"] else t("📏 Мащабът е определен по елементите на чертежа."))
-            st.caption(t("Ако елементите не съвпадат по размер с чертежа, натиснете „📏 По кота“ в лентата над "
-                         "плана и кликнете двата края на известна кота."))
 
     bg = store["bg"]
     bg_data = None
@@ -3610,6 +3606,10 @@ def render_floor_tab(df_calc, current):
     # местата от чертежа (потребителят, 24.11.2026) - наново при друг фон, мащаб или елементи; преместените с
     # мишката остават
     auto_key = (bg["src"] if bg else None, bg["cm_per_px"] if bg else None, auto_on, tuple(sorted(ids)))
+    if store.pop("keep_places", False) and store.get("auto_key") != auto_key:   # след „💾 Запази мащаба“
+        store["auto_key"] = auto_key
+        store.setdefault("fixed", set()).update(pid for pid in store["positions"] if pid in ids)
+        save_floor_positions(store, pieces, drawing)
     if store.get("auto_key") != auto_key:
         auto, how = {}, {}
         if bg and auto_on:
@@ -3670,11 +3670,6 @@ def render_floor_tab(df_calc, current):
         "select": store.get("sel"),
         "texts": {"rotl": t("↺ 90°"), "rotr": t("↻ 90°"), "angle": t("Ъгъл:"), "mir": t("⇋ Огледално"),
                   "fit": t("⤢ Целият план"),
-                  "calib": t("📏 По кота"),
-                  "calibtip": t("Мащаб по кота: кликнете двата края на известна кота върху чертежа (полето "
-                                "„Известна кота (см)“ под плана)."),
-                  "calib1": t("Кликнете в единия край на известната кота."),
-                  "calib2": t("Кликнете в другия край на котата."),
                   "hint": t("Влачете елементите; клик върху елемент го избира."),
                   "selected": t("Избран: {name} - кръгчето го върти.", name="{name}"),
                   "copy": t("⧉ Копирай"), "paste": t("📋 Постави"), "del": t("🗑 Изтрий"),
@@ -3683,15 +3678,18 @@ def render_floor_tab(df_calc, current):
                              n="{n}"),
                   "group": "🔗 {name}",
                   "bg": t("🗺️ Фон:"), "bgminus": "−", "bgplus": "+", "bgreset": "↺",
-                  "bgtip": t("Мащабът само на чертежа отдолу: − / + - с 1 % (със Shift - с 0,1 %). Елементите остават в "
-                             "истинските си размери - нагласете чертежа, докато бетонът му съвпадне с тях."),
+                  "bgtip": t("Мащабът само на чертежа отдолу: − / + - с 1 % (със Shift - с 0,1 %), само на екрана; "
+                             "„💾 Запази мащаба“ го записва. Елементите остават в истинските си размери - нагласете "
+                             "чертежа, докато бетонът му съвпадне с тях."),
                   "bgresettip": t("Мащабът, определен при зареждането на чертежа"),
+                  "bgsave": t("💾 Запази мащаба"),
+                  "bgsavetip": t("Записва мащаба с проекта; елементите остават, където са."),
                   "dec": "." if ui_lang() == "en" else ","},
     }
     col_plan, col_side = st.columns([5, 1])   # вдясно - „➕ Нов елемент“ и „✏️ Размери“
     with col_plan:
         result = floor_component()(data=data, key=ckey, on_positions_change=lambda: None,
-                                   on_calib_change=lambda: None, on_sel_change=lambda: None,
+                                   on_sel_change=lambda: None,
                                    on_action_change=lambda: None, on_multi_change=lambda: None)
     moved = getattr(result, "positions", None)
     if moved:
@@ -3707,26 +3705,24 @@ def render_floor_tab(df_calc, current):
                 save_group_positions(pieces, store["positions"], grouped)
                 seen.update({pid: dict(store["positions"][pid]) for pid in grouped})
             save_floor_positions(store, pieces, drawing)   # другите - в лист „3D план“
-    measured = getattr(result, "calib", None)
-    if measured and bg:
-        set_floor_bg_scale(store, drawing,
-                           bg["cm_per_px"] * st.session_state.get(f"floor_known_{fkey}", 1000.0) / measured)
-        st.rerun(scope="fragment")
     action = getattr(result, "action", None) or {}
-    if bg and action.get("a") == "bg_scale" and action.get("w"):   # ➖ / ➕ - новата ширина на чертежа
-        base_w = bg["w_px"] * bg["base_cm_per_px"]
-        width = min(max(float(action["w"]), base_w / 10), base_w * 10)
-        set_floor_bg_scale(store, drawing, width / bg["w_px"])
-        st.rerun(scope="fragment")
-    if bg and action.get("a") == "bg_reset":
-        set_floor_bg_scale(store, drawing, bg["base_cm_per_px"])
+    # „💾 Запази мащаба“ (потребителят, 03.12.2026): − / + / ↺ са само на екрана, тук идва последната ширина;
+    # елементите остават, където са (запазват се като нагласени - и след F5)
+    if bg and action.get("a") in ("bg_scale", "bg_reset"):
+        if action["a"] == "bg_scale" and action.get("w"):
+            base_w = bg["w_px"] * bg["base_cm_per_px"]
+            width = min(max(float(action["w"]), base_w / 10), base_w * 10)
+            set_floor_bg_scale(store, drawing, width / bg["w_px"])
+        else:
+            set_floor_bg_scale(store, drawing, bg["base_cm_per_px"])
+        store["keep_places"] = True
         st.rerun(scope="fragment")
     render_floor_edit(store, pieces, drawing, fkey, result, bg_data["w"] if bg_data else ROW_WIDTH_CM, col_side)
     if bg:
         with col_side:
             st.caption(t("🗺️ **Мащаб на чертежа:** − / + в оранжевата група „🗺️ Фон“ над плана сменят размера само на чертежа "
-                         "отдолу (със Shift - по-фино). Нагласете го, докато бетонът на чертежа съвпадне с елементите - "
-                         "пази се с проекта."))
+                         "отдолу (със Shift - по-фино), само на екрана. Нагласете го, докато бетонът на чертежа съвпадне с "
+                         "елементите, и натиснете „💾 Запази мащаба“ - пази се с проекта, елементите остават, където са."))
 
     col_reset, col_lang, col_pdf = st.columns([1, 1, 1], vertical_alignment="bottom")
     if col_reset.button(t("↺ Подреди наново"), key=f"floor_reset_{fkey}",
