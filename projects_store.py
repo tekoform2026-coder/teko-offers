@@ -175,11 +175,17 @@ def duplicate_project(store, pid, now=None):
 
 
 def delete_project(store, pid):
-    """Изтриване с кошче: в архива проектът се отбелязва „Изтрит“ и остава в таблицата (и файловете на
-    чертежите му - в Drive)."""
+    """Изтриване с кошче: в архива проектът се отбелязва „Изтрит“ и остава в таблицата; редовете му в лист
+    „Чертежи“ се махат, а файловете на чертежите отиват в кошчето на Drive, ако друг проект не ги ползва
+    (потребителят, 08.12.2026 - преди оставаха в Drive завинаги)."""
     project = store.pop(pid, None)
     if project is not None and _archive is not None:
         _archive.mark_deleted(pid)
+        drawings = project.get("drawings") or {}
+        if drawings:
+            _archive.write_drawings(pid, [])
+            for info in drawings.values():
+                _trash_if_unused(info.get("file_id"))
 
 
 # ==========================================
