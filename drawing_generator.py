@@ -255,14 +255,129 @@ def _plan_geometry(layout):
     # и ъглите IN, където край на друга част опира в страната
     place.update({name: tuple(v) for name, v in layout.get("face_place", {}).items()})
     corners = corners + [tuple(c) for c in layout.get("extra_corners", [])]
+    if layout.get("wood"):   # „🪵 Без малки панели“ - бетонът спира, където започват дъските
+        poly = wood_geometry(layout)[0]
     return poly, place, corners
+
+
+def wood_geometry(layout):
+    """
+    „🪵 Без малки панели“ (wood_ends.py, 14.12.2026): разположението е с удължените страни - (контурът на бетона без
+    дъските, [(x, y, w, h, см дъски, посока навън (ox, oy), край)] - мястото на дъските на всеки свободен край) в
+    координатите на _plan_geometry. Посоката навън е от бетона към края на панелите.
+    """
+    wood = layout["wood"]["ends"]
+    e = lambda key: wood.get(key, 0)   # noqa: E731
+    d = layout["dims"]
+    t = layout["thickness_cm"]
+    typ = layout["type"]
+    if typ == "wall":
+        L, th = d["length"], d["t"]
+        poly = [[e("2"), 0], [L - e("1"), 0], [L - e("1"), th], [e("2"), th]]
+        rects = [(L - e("1"), 0, e("1"), th, e("1"), (1, 0), "1"), (0, 0, e("2"), th, e("2"), (-1, 0), "2")]
+    elif typ == "l_wall":
+        l1, l2, t1, t2 = d["l1"], d["l2"], d["t1"], d["t2"]
+        a, b = l1 - e("A"), l2 - e("B")
+        poly = [[0, 0], [a, 0], [a, t1], [t2, t1], [t2, b], [0, b]]
+        rects = [(a, 0, e("A"), t1, e("A"), (1, 0), "A"), (0, b, t2, e("B"), e("B"), (0, 1), "B")]
+    elif typ == "u_wall":
+        l1, m, l3 = d["l1"], d["l2"], d["l3"]
+        t1, t2, t3 = d.get("t1", t), d.get("t2", t), d.get("t3", t)
+        a, c = l1 - e("A"), l3 - e("C")
+        poly = [[0, 0], [m, 0], [m, c], [m - t3, c], [m - t3, t2], [t1, t2], [t1, a], [0, a]]
+        rects = [(0, a, t1, e("A"), e("A"), (0, 1), "A"), (m - t3, c, t3, e("C"), e("C"), (0, 1), "C")]
+    else:   # t_wall - като в _plan_geometry
+        l1, p, t1, ts = d["l1"], d["l3"], d["t1"], d["t2"]
+        tc = d.get("t3", t1)
+        s, sl = d["l2"] - max(0, t1 - tc), d["l2"] - max(0, tc - t1)
+        x0, x1, y0 = e("2"), l1 - e("1"), e("3")
+        poly = [[x0, sl], [p, sl], [p, y0], [p + ts, y0], [p + ts, s], [x1, s], [x1, s + t1], [x0, s + t1]]
+        rects = [(x1, s, e("1"), t1, e("1"), (1, 0), "1"), (0, sl, e("2"), s + t1 - sl, e("2"), (-1, 0), "2"),
+                 (p, 0, ts, e("3"), e("3"), (0, -1), "3")]
+    return poly, [r for r in rects if r[4] > 0]
+
+
+# Челото с дъски, като на схемата (`reference/screenshots/teko-stop-end-wall-formwork-wooden-beams-boards.png`):
+# дъската B до бетона по цялата ширина, гредите A зад нея - по една до всеки панел, празно между тях; шпилката - зад
+# гредите, на края на панелите, с шайба и гайка отвън. Само на чертежа - размерите на гредите и дъската са условни.
+WOOD_BOARD_CM = 2.5            # дъската B (до бетона)
+WOOD_BEAM_SHARE = 0.3          # всяка греда A - до 30 % от ширината на челото
+WOOD_BEAM_MAX_CM = 10.0
+WOOD_FILL = '#F3D27A'
+WOOD_EDGE = '#9A7D0A'
+ROD_FILL = '#4D4D4D'
+ROD_PLATE_FILL = '#B8B8B8'
+ROD_NUT_FILL = '#E6E6E6'
+ROD_EDGE = '#2B2B2B'
+ROD_D_CM = 1.2                 # шпилката TR 12
+
+
+def wood_parts(layout):
+    """
+    Частите на челата с дъски в план: [(вид, x, y, w, h)] - "board" (B), "beam" (A), "rod", "plate", "nut"; и
+    мястото на надписа на всяко чело: [(см дъски, x, y, завъртане, (ox, oy))] - зад шпилката, навън.
+    """
+    T = PANEL_T
+    parts, labels = [], []
+    for x, y, w, h, d, (ox, oy), _key in wood_geometry(layout)[1]:
+        along_x = ox != 0
+        width = h if along_x else w   # ширината на челото (между двата панела)
+
+        def box(u0, u1, v0, v1):
+            """u - от бетона навън, v - напречно (от единия панел към другия)."""
+            if along_x:
+                face = x if ox > 0 else x + w
+                xa, xb = sorted((face + ox * u0, face + ox * u1))
+                return xa, y + v0, xb - xa, v1 - v0
+            face = y if oy > 0 else y + h
+            ya, yb = sorted((face + oy * u0, face + oy * u1))
+            return x + v0, ya, v1 - v0, yb - ya
+
+        board = min(WOOD_BOARD_CM, d / 2)
+        beam = min(width * WOOD_BEAM_SHARE, WOOD_BEAM_MAX_CM)
+        parts.append(("board",) + box(0, board, 0, width))
+        parts.append(("beam",) + box(board, d, 0, beam))
+        parts.append(("beam",) + box(board, d, width - beam, width))
+        ext = T + TOP_WALER_T + 1.5          # отвъд панела и ригела
+        rc = d + ROD_D_CM / 2 + 0.1          # оста на шпилката - зад гредите, на края на панелите
+        parts.append(("rod",) + box(rc - ROD_D_CM / 2, rc + ROD_D_CM / 2, -ext - 4.5, width + ext + 4.5))
+        for v0, v1 in ((-ext - 1.2, -ext), (width + ext, width + ext + 1.2)):
+            parts.append(("plate",) + box(rc - 4, rc + 4, v0, v1))
+        for v0, v1 in ((-ext - 4, -ext - 1.2), (width + ext + 1.2, width + ext + 4)):
+            parts.append(("nut",) + box(rc - 1.8, rc + 1.8, v0, v1))
+        lx, ly, _w, _h = box(rc + 3, rc + 3, width / 2, width / 2)
+        labels.append((d, lx, ly, 90 if along_x else 0, (ox, oy)))
+    return parts, labels
+
+
+_WOOD_STYLE = {"board": (WOOD_FILL, WOOD_EDGE), "beam": (WOOD_FILL, WOOD_EDGE), "rod": (ROD_FILL, ROD_EDGE),
+               "plate": (ROD_PLATE_FILL, ROD_EDGE), "nut": (ROD_NUT_FILL, ROD_EDGE)}
+
+
+def _wood_label_box(text, x, y, rot, out, pt_per_cm):
+    """Средата и половините размери (cm) на надписа на челото - отместен навън с половината си дължина / височина."""
+    half_len = TOP_BOARD_FS * _text_width_per_pt(text) / pt_per_cm / 2
+    half_h = TOP_BOARD_FS * 0.75 / pt_per_cm / 2
+    hx, hy = (half_h, half_len) if rot else (half_len, half_h)
+    return x + out[0] * hx, y + out[1] * hy, hx, hy
+
+
+def _wood_label(layout):
+    """„A=200, B=150, дебелина 20 cm, дъски 10 / 5 cm“ - размерите на елемента (без дъските) и дъските на краищата."""
+    wood = layout["wood"]
+    ends = " / ".join(dt_num(v) for v in wood["ends"].values())
+    return f"{_dims_label(wood['orig'])}, {dt('дъски')} {ends} cm"
 
 def _closed_label(layout):
     """Кои челни краища са затворени: "няма", "край 1", "край 2" или "край 1 и 2"."""
-    ends = [str(i + 1) for i, c in enumerate(layout["closed"]) if c]
+    if layout.get("wood"):
+        layout = layout["wood"]["orig"]   # затворени - с дъски или с панели
+    ends =[str(i + 1) for i, c in enumerate(layout["closed"]) if c]
     return dt("край {ends}", ends=dt(" и ").join(ends)) if ends else dt("няма")
 
 def _dims_label(layout):
+    if layout.get("wood"):
+        return _wood_label(layout)
     d = layout["dims"]
     typ = layout["type"]
     if typ == "column":
@@ -309,6 +424,8 @@ def _text_width_per_pt(text):
 def _top_view_title(layout, name):
     """Надпис 'SZ02 колона A=80, B=40 cm' (името без водещото 'Колона'). Размерите са с буквите на
     страните - само '80x40' до име като 'K1-40/80' се четеше обратно (потребителят, 09.11.2026)."""
+    if layout.get("wood", {}).get("column"):
+        return _top_view_title(layout["wood"]["orig"], name)
     d = layout["dims"]
     if layout["type"] == "column":
         raw = str(name).strip()
@@ -360,7 +477,10 @@ def _prop_marks(layout, strips):
                 if ax_ == axis and nrm == normal and a0 <= coord <= a1 and not n.startswith("Край")]
 
     marks = []
-    if layout["type"] == "column":
+    if layout.get("wood", {}).get("column"):   # колона с дъски - 2, по един на двете лица с панели
+        for name in ("A", "A1"):
+            marks.append((name, strips[name][1] + faces[name]["length_cm"] / 2))
+    elif layout["type"] == "column":
         for name in ("A", "B"):
             marks.append((name, strips[name][1] + faces[name]["length_cm"] / 2))
     elif layout["type"] == "shaft":   # само отвън, на четирите страни (вътре няма място)
@@ -653,6 +773,19 @@ def generate_top_view_buf(layout, name="Елемент"):
         half_w = TOP_BOARD_FS * _text_width_per_pt(text) / label_pt_per_cm / 2
         xs += [tx - half_w, tx + half_w]
         ys += [ty - 5, ty + 5]
+    # „🪵 Без малки панели“ - частите на челата и надписите им (в границите на чертежа)
+    wood_parts_, wood_texts = [], []
+    if layout.get("wood"):
+        wood_parts_, spots = wood_parts(layout)
+        for kind, x, y, w, h in wood_parts_:
+            xs += [x, x + w]
+            ys += [y, y + h]
+        for d_cm, lx, ly, rot, out in spots:
+            text = dt("ДЪСКИ {w} см", w=dt_num(d_cm))
+            cx, cy, hx, hy = _wood_label_box(text, lx, ly, rot, out, label_pt_per_cm)
+            wood_texts.append((text, cx, cy, rot))
+            xs += [cx - hx, cx + hx]
+            ys += [cy - hy, cy + hy]
     if layout["type"] == "column":
         a_dim = _column_a_dim(layout, _face_strips(layout, place, poly), walers, props, label_pt_per_cm)
         xs += [a_dim[1] - a_dim[3], a_dim[1] + a_dim[3]]
@@ -685,6 +818,17 @@ def generate_top_view_buf(layout, name="Елемент"):
     # ако и най-малкият размер не стига - надписът излиза до панела, към бетона, на два реда през един
     pt_per_cm = min(fig_w * 72 / (x_max - x_min), fig_h * 72 / (y_max - y_min))
     strips = _face_strips(layout, place, poly)
+
+    # „🪵 Без малки панели“ - челата с дъски като на схемата: дъската B, гредите A, шпилката с шайбите и гайките;
+    # надписът - навън, зад шпилката
+    for kind, x, y, w, h in wood_parts_:
+        fill, edge = _WOOD_STYLE[kind]
+        ax.add_patch(patches.Rectangle((x, y), w, h, facecolor=fill, edgecolor=edge, linewidth=0.6,
+                                       hatch='////' if kind == "rod" else None, zorder=5.5 if kind != "board"
+                                       and kind != "beam" else 1.5))
+    for text, tx, ty, rot in wood_texts:
+        ax.text(tx, ty, text, ha='center', va='center', fontsize=TOP_BOARD_FS, fontweight='bold', color=TOP_TEXT,
+                rotation=rot, zorder=7)
 
     # Долният ред на всяка страна; точка на всяка фуга между панели
     for face in layout["faces"]:
@@ -871,6 +1015,21 @@ def _front_view_buf(layout, faces, title=True):
                 curr_x += draw_w
             curr_y += h_val
 
+        # „🪵 Без малки панели“ - шпилките зад дъските в края на страната: шайба с гайка на всяко ниво (по 2 - една
+        # над друга); дъските са зад панелите и не се виждат
+        for edge, x in (("start", -ROD_D_CM / 2 - 0.1), ("end", side_len + ROD_D_CM / 2 + 0.1)):
+            key = (face.get("wood") or {}).get(edge)
+            if not key:
+                continue
+            from wood_ends import end_rods
+            for z, _force, n in end_rods(layout, layout["wood"]["widths"][key]):
+                for k in range(n):
+                    zc = z + (k - (n - 1) / 2) * 12
+                    ax.add_patch(patches.Circle((x, zc), 3.4, facecolor=ROD_PLATE_FILL, edgecolor=ROD_EDGE,
+                                                linewidth=0.6, zorder=6))
+                    ax.add_patch(patches.Circle((x, zc), 1.3, facecolor=ROD_FILL, edgecolor=ROD_EDGE,
+                                                linewidth=0.4, zorder=6.1))
+
         dim_line_x = -24
         ax.plot([dim_line_x, dim_line_x], [0, h_cm], color='#333333', linewidth=0.8, zorder=3)
         ax.plot([dim_line_x - 2, dim_line_x + 2], [0, 0], color='#333333', linewidth=0.8)
@@ -987,6 +1146,25 @@ def generate_3d_axonometry_buf(layout, name="Елемент"):
                 run = None
         if run:
             boxes.append((run[0], y0c, 0, run[1] - run[0], y1c - y0c, h, COLOR_3D_CONCRETE, COLOR_3D_CONCRETE))
+    # „🪵 Без малки панели“ - дъската и гредите до горния край на панелите, шпилките зад тях - по нивата (по 2 на
+    # ниво - една над друга)
+    if layout.get("wood"):
+        from wood_ends import end_rods
+        parts, _labels = wood_parts(layout)
+        for kind, x, y, w, d_y in parts:
+            if kind in ("board", "beam"):
+                boxes.append((x, y, 0, w, d_y, top, WOOD_FILL, WOOD_EDGE))
+        rods = [p for p in parts if p[0] in ("rod", "plate", "nut")]   # по 5 на чело (шпилка, 2 шайби, 2 гайки)
+        ends = wood_geometry(layout)[1]
+        for i, (_x, _y, _w, _h, _d, _out, key) in enumerate(ends):
+            levels = end_rods(layout, layout["wood"]["widths"][key])
+            for kind, x, y, w, d_y in rods[i * 5:(i + 1) * 5]:
+                size = ROD_D_CM if kind == "rod" else 8.0 if kind == "plate" else 3.6
+                for z, _force, n in levels:
+                    for k in range(n):
+                        zc = z + (k - (n - 1) / 2) * 12
+                        boxes.append((x, y, zc - size / 2, w, d_y, size,
+                                      ROD_FILL if kind == "rod" else ROD_PLATE_FILL, ROD_EDGE))
 
     def in_box(p, skip=None):
         for j, (bx, by, bz, dx, dy, dz, *_) in enumerate(boxes):
