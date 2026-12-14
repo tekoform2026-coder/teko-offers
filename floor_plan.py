@@ -1054,11 +1054,15 @@ def _box_quads(b, eye):
 def _background_crop(background, pieces, positions, margin_cm=BG_MARGIN_CM):
     """
     Частта от чертежа (фона) около елементите: (масив на картината, (x0, x1, y0, y1) в см на етажа) или None.
-    Фонът е от (0, 0) до (ширина, височина) в см - както в подреждането.
+    Фонът е от (0, 0) до (ширина, височина) в см - както в подреждането. background["full"] - целият лист
+    (потребителят, 11.12.2026 - 3D PDF-ът показва целия чертеж, не само около елементите).
     """
     if not background or not pieces:
         return None
     img, k = background["image"], background["cm_per_px"]
+    if background.get("full"):
+        h_cm = img.height * k
+        return np.asarray(img.convert("L")), (0.0, img.width * k, 0.0, h_cm)
     xs, ys = [], []
     for p in pieces:
         M, t = _transform(p, positions[p["id"]])
