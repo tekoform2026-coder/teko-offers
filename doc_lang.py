@@ -135,6 +135,11 @@ TERMS = [
                                     "Спојница ригле", "Kuşak bağlantısı")),
     (r"Тапа", ("Plug", "Stopfen", "Bouchon", "Tapón", "Τάπα", "Čep", "Dop", "Zatyczka", "Заглушка", "Заглушка",
                "Чеп", "Tapa")),
+    # „🪵 Без малки панели“ (14.12.2026) - шпилките и гайките зад дъските на челата - отделен ред
+    (r"\(зад\s+дъските\)", ("(behind the boards)", "(hinter den Brettern)", "(derrière les planches)",
+                            "(detrás de las tablas)", "(πίσω από τις σανίδες)", "(iza dasaka)",
+                            "(în spatele scândurilor)", "(za deskami)", "(за дошками)", "(за досками)", "(иза дасака)",
+                            "(tahtaların arkasında)")),
     (r"\(полегнал\)", ("(horizontal)", "(liegend)", "(couché)", "(horizontal)", "(οριζόντιο)", "(ležeći)",
                        "(orizontal)", "(leżący)", "(лежачий)", "(лежачий)", "(положен)", "(yatay)")),
 ]
@@ -220,6 +225,12 @@ TR = {
     "ДЪСКА {w} см": ("BOARD {w} cm", "BRETT {w} cm", "PLANCHE {w} cm", "TABLA {w} cm", "ΣΑΝΙΔΑ {w} cm",
                      "DASKA {w} cm", "SCÂNDURĂ {w} cm", "DESKA {w} cm", "ДОШКА {w} см", "ДОСКА {w} см",
                      "ДАСКА {w} см", "TAHTA {w} cm"),
+    # „🪵 Без малки панели“ (14.12.2026) - дървените дъски на свободните краища (правят се на обекта)
+    "ДЪСКИ {w} см": ("BOARDS {w} cm", "BRETTER {w} cm", "PLANCHES {w} cm", "TABLAS {w} cm", "ΣΑΝΙΔΕΣ {w} cm",
+                     "DASKE {w} cm", "SCÂNDURI {w} cm", "DESKI {w} cm", "ДОШКИ {w} см", "ДОСКИ {w} см",
+                     "ДАСКЕ {w} см", "TAHTALAR {w} cm"),
+    "дъски": ("boards", "Bretter", "planches", "tablas", "σανίδες", "daske", "scânduri", "deski", "дошки", "доски",
+              "даске", "tahtalar"),
     "Страна": ("Side", "Seite", "Côté", "Lado", "Πλευρά", "Strana", "Latura", "Strona", "Сторона", "Сторона", "Страна", "Yüz"),
     "Изглед отпред (Front View)": ("Front view", "Vorderansicht", "Vue de face", "Vista frontal", "Πρόσοψη",
                                    "Pogled sprijeda", "Vedere frontală", "Widok z przodu", "Вигляд спереду",
