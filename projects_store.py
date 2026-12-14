@@ -7,7 +7,8 @@ use_archive) всяка промяна се записва и в таблица�
 Проект: id, name, client, date, created, modified, elements (таблицата с елементите), std_height_cm,
 stock_layout (отметката „Редене според складовата наличност“), corrections (корекциите на бройките в таб 3:
 {код: [коригиран брой, изчислен брой при корекцията]}; 26.11.2026), takt (тактовото редене: {"count", "tol",
-"use", "pins"}; 01.12.2026 - в архива колона „Тактове“, JSON).
+"use", "pins"}; 01.12.2026 - в архива колона „Тактове“, JSON), wood („🪵 Без малки панели“: {"avoid", "max_cm",
+"rod_kn", "rods", "skip"}; 14.12.2026 - колона „Без малки панели“, JSON).
 
 Складовата наличност (таб 6) е обща за всички проекти: load_stock() / save_stock(), в архива - лист „Наличност“;
 при всеки запис предишната наличност се добавя в лист „Наличност - история“ (резервно копие).
@@ -79,7 +80,8 @@ def _now(now):
 
 
 def new_project(store, name, client="", project_date=None, std_height_cm=270, elements=None, now=None,
-                stock_layout=False, corrections=None, drawings=None, floor=None, takt=None, floor_bg=None):
+                stock_layout=False, corrections=None, drawings=None, floor=None, takt=None, floor_bg=None,
+                wood=None):
     """Създава празен проект и връща неговото id."""
     stamp = _now(now)
     pid = uuid.uuid4().hex
@@ -95,6 +97,7 @@ def new_project(store, name, client="", project_date=None, std_height_cm=270, el
         "stock_layout": bool(stock_layout),
         "corrections": dict(corrections or {}),
         "takt": dict(takt or {}),
+        "wood": dict(wood or {}),
         "drawings": {name: dict(info) for name, info in (drawings or {}).items()},
         "floor": {name: dict(places) for name, places in (floor or {}).items()},
         "floor_bg": dict(floor_bg or {}),
@@ -118,7 +121,7 @@ def get_project(store, pid):
 
 
 def save_project(store, pid, elements=None, std_height_cm=None, now=None, stock_layout=None, corrections=None,
-                 takt=None):
+                 takt=None, wood=None):
     """
     Записва таблицата, височината, редене по склада, корекциите на бройките (таб 3) и тактовото редене в проекта;
     „Последна промяна“ се мени само ако има промяна.
@@ -141,6 +144,9 @@ def save_project(store, pid, elements=None, std_height_cm=None, now=None, stock_
         changed = True
     if takt is not None and dict(takt) != project.get("takt", {}):
         project["takt"] = dict(takt)
+        changed = True
+    if wood is not None and dict(wood) != project.get("wood", {}):
+        project["wood"] = dict(wood)
         changed = True
     if changed:
         project["modified"] = _now(now)
@@ -171,7 +177,7 @@ def duplicate_project(store, pid, now=None):
                        src["std_height_cm"], src["elements"], now=now,
                        stock_layout=src.get("stock_layout", False), corrections=src.get("corrections"),
                        drawings=src.get("drawings"), floor=src.get("floor"), takt=src.get("takt"),
-                       floor_bg=src.get("floor_bg"))
+                       floor_bg=src.get("floor_bg"), wood=src.get("wood"))
 
 
 def delete_project(store, pid):
@@ -527,7 +533,8 @@ def _parse_datetime(value):
 PROJECTS_SHEET = "Проекти"
 ELEMENTS_SHEET = "Елементи"
 PROJECT_HEADER = ["id", "Име", "Клиент", "Дата", "Създаден", "Последна промяна",
-                  "Стандартна височина", "Изтрит", "Редене по склада", "Корекции", "Тактове"]
+                  "Стандартна височина", "Изтрит", "Редене по склада", "Корекции", "Тактове",
+                  "Без малки панели"]
 ELEMENT_HEADER = ["project_id", "Ред №"] + ELEMENT_COLUMNS
 DELETED_MARK = "да"
 STOCK_LAYOUT_MARK = "да"   # „Редене по склада“ - отметката е включена
@@ -611,7 +618,7 @@ class GoogleSheetsArchive:
         store = {}
         for row in self._values(self.projects):
             row = list(row) + [""] * (len(PROJECT_HEADER) - len(row))
-            pid, name, client, day, created, modified, height, deleted, by_stock, corrections, takt = \
+            pid, name, client, day, created, modified, height, deleted, by_stock, corrections, takt, wood = \
                 row[:len(PROJECT_HEADER)]
             if not pid or str(deleted).strip().lower() == DELETED_MARK:
                 continue
@@ -625,6 +632,7 @@ class GoogleSheetsArchive:
                 "stock_layout": str(by_stock).strip().lower() == STOCK_LAYOUT_MARK,
                 "corrections": _parse_corrections(corrections),
                 "takt": _parse_takt(takt),
+                "wood": _parse_takt(wood),
                 "drawings": _drawings_from_rows(
                     [r[2:len(DRAWINGS_HEADER)] for r in sorted(drawings_by_project.get(pid, []), key=lambda r: r[1])]),
                 "floor": floor_by_project.get(pid, {}),
@@ -644,7 +652,8 @@ class GoogleSheetsArchive:
                   project["modified"].isoformat(timespec="seconds"),
                   project["std_height_cm"], "", STOCK_LAYOUT_MARK if project.get("stock_layout") else "",
                   json.dumps(project["corrections"], ensure_ascii=False) if project.get("corrections") else "",
-                  json.dumps(project["takt"], ensure_ascii=False) if project.get("takt") else ""]
+                  json.dumps(project["takt"], ensure_ascii=False) if project.get("takt") else "",
+                  json.dumps(project["wood"], ensure_ascii=False) if project.get("wood") else ""]
         number = self._project_row_number(project["id"])
         if number is None:
             self.projects.append_rows([values], value_input_option="RAW")
