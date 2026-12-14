@@ -32,7 +32,7 @@ def t(text, **values):
 _ITEM_WORDS = [("Вътрешен ъгъл", "Internal corner"), ("Външен ъгъл", "External corner"), ("Ръкохватка", "Handle"),
                ("Ригел", "Alignment waling"), ("Вертикализатор", "Pull push prop"), ("Шпилка", "Tie rod"),
                ("Гайка", "Nut"),
-               ("Компенсатор", "Compensator"), ("(полегнал)", "(horizontal)"), ("вътре ", "inside "), (" см", " cm"),
+               ("Компенсатор", "Compensator"), ("(зад дъските)", "(behind the boards)"), ("(полегнал)", "(horizontal)"), ("вътре ", "inside "), (" см", " cm"),
                ("бр.", "pcs")]
 
 
@@ -182,7 +182,6 @@ EN = {
 
     # Таб 2 - 3D план на етажа (22.11.2026)
     "2. 3D план": "2. 3D plan",
-    "Чертеж (етаж):": "Drawing (floor):",
     "🖼️ Чертежът като фон": "🖼️ The drawing as a background",
     "Друг файл за фон (PDF или картина) - само ако не е разчетеният в таб 1:":
         "Another file for the background (PDF or image) - only if it is not the one read in tab 1:",
@@ -287,9 +286,34 @@ EN = {
     "- влачете ги с мишката.":
         "📍 The places of the elements were not found in the drawing (no places from the reading and no outlines in "
         "the PDF next to their names) - drag them with the mouse.",
-    "📄 Генерирай 3D PDF": "📄 Generate 3D PDF",
     "Чертане на 3D плана...": "Drawing the 3D plan...",
-    "📥 Изтегли 3D плана (PDF)": "📥 Download the 3D plan (PDF)",
+    # няколко чертежа в 3D плана (11.12.2026)
+    "📄 Генерирай 3D PDF на този чертеж": "📄 Generate the 3D PDF of this drawing",
+    "📥 Изтегли 3D плана на чертежа (PDF)": "📥 Download the 3D plan of the drawing (PDF)",
+    "➕ Добави нов чертеж": "➕ Add a new drawing",
+    "Име на чертежа (по желание):": "Drawing name (optional):",
+    "по подразбиране - името на файла": "by default - the file name",
+    "➕ Създай чертежа": "➕ Create the drawing",
+    "Изберете файла на чертежа (PDF или картина).": "Choose the drawing file (PDF or image).",
+    "📚 Общ 3D PDF (всички чертежи)": "📚 Combined 3D PDF (all drawings)",
+    "По една страница за всеки чертеж - с местата и фона, запазени за него.":
+        "One page per drawing - with the places and background saved for it.",
+    "📥 Изтегли общия 3D план (PDF)": "📥 Download the combined 3D plan (PDF)",
+    "Име на чертежа:": "Drawing name:",
+    "▾ Сгъни": "▾ Collapse",
+    "▸ Отвори": "▸ Open",
+    "🤖 AI разчитане на чертежа": "🤖 AI reading of the drawing",
+    "Файлът на чертежа не е зареден - качете го в „🖼️ Чертежът като фон“ отдолу.":
+        "The drawing file is not loaded - upload it in “🖼️ Drawing as background” below.",
+    "Елементите ще се добавят като нов чертеж „{name}“ най-отдолу.":
+        "The elements will be added as a new drawing “{name}” at the bottom.",
+    "⏳ Друг чертеж се разчита в момента - изчакайте го.": "⏳ Another drawing is being read right now - wait for it.",
+    "За кои чертежи:": "For which drawings:",
+    "⚠️ Файлът „{name}“ не може да се отвори - качете го отново тук.":
+        "⚠️ The file “{name}” cannot be opened - upload it again here.",
+    "📚 Всички чертежи (общ файл)": "📚 All drawings (one file)",
+    "Само за този чертеж - без корекциите на бройките и без тактовете (те са за целия проект).":
+        "Only for this drawing - without the quantity corrections and the takts (they are for the whole project).",
 
     # Таб 1
     "1. Избор на начин за въвеждане на елементи": "1. How to enter the elements",
@@ -866,6 +890,81 @@ EN = {
         "open, the accepted changes - with the project.",
     "напр. К5 в такт 2": "e.g. K5 in takt 2",
     "„{op}“ - само в раздела „Тактово редене“": "\"{op}\" - only in the \"Takt layout\" section",
+    # Без малки панели (14.12.2026)
+    "🪵 Без малки панели": "🪵 No small panels",
+    "8. Без малки панели": "8. No small panels",
+    "Вариант на реденето с дървени дъски (правят се на обекта) на свободните краища на стените и на колоните от "
+    "по-тесните страни, вместо малките панели, които в склада бързо свършват. Панелите на двете лица продължават "
+    "отвъд бетона, шпилките минават зад дъските. Таблицата, сметките, офертата и складът в другите табове не се "
+    "сменят - файловете на варианта са тук.":
+        "A layout variant with boards (beam and board - made on site) at the free ends of the walls and at the "
+        "narrower sides of the columns, instead of the small panels that quickly run out in stock. The panels of both "
+        "faces continue past the concrete, the tie rods pass behind the boards. The table, quantities, offer and "
+        "stock in the other tabs do not change - the files of the variant are here.",
+    "ℹ️ Редовете легнали (по височина) не се променят. Дъските само се рисуват - не влизат в сметката и офертата; "
+    "площта е по панелите. Корекциите на бройките и тактовете не важат тук.":
+        "ℹ️ The horizontal rows (by height) do not change. The boards is only drawn - it is not in the quantities and "
+        "the offer; the area is by the panels. The quantity corrections and the takts do not apply here.",
+    "Изчисляване на варианта с дъски...": "Calculating the boards variant...",
+    "**Панели, които да се избягват** (дъските се слагат само ако ги махат):":
+        "**Panels to avoid** (boards is used only if it removes them):",
+    "Дъски на край - до (см)": "Boards per end - up to (cm)",
+    "Допустим товар на шпилка TR 12 (kN)": "Allowed load of a TR 12 tie rod (kN)",
+    "Оценка - не данни на TEKO. От нея зависи броят на шпилките зад дъските.":
+        "An estimate - not TEKO data. The number of tie rods behind the boards depends on it.",
+    "🔩 Шпилките зад дъските - в офертата, КСС и PDF": "🔩 Tie rods behind the boards - in the offer, BoQ and PDF",
+    "Без отметка шпилките и гайките зад дъските не влизат във файловете (на екрана остават, отделен ред).":
+        "Unticked, the tie rods and nuts behind the boards are not in the files (on screen they stay, a separate "
+        "line).",
+    "**Елементи** - махнете отметката, за да остане елементът по алгоритъма:":
+        "**Elements** - untick to keep the element by the algorithm:",
+    "избягвани панели {a} → {b} бр.; дъски {w}": "avoided panels {a} → {b} pcs; timber {w}",
+    "обединен елемент - не се променя": "combined element - not changed",
+    "няма свободни краища": "no free ends",
+    "не са избрани панели за избягване": "no panels selected to avoid",
+    "без избягвани панели": "no avoided panels",
+    "няма затворен край": "no closed end",
+    "дъските не махат избягваните панели": "the timber does not remove the avoided panels",
+    "С дъски": "With timber",
+    "Вариант с дъски (за 1 бр.)": "Timber variant (for 1 pc)",
+    "💾 Запази и изчисли": "💾 Save and calculate",
+    "Елементи с дъски": "Elements with timber",
+    "Избягвани панели": "Avoided panels",
+    "Кофражна площ": "Formwork area",
+    "Остават избягвани панели там, където няма свободен край (до ъгъл, срещу реброто на Т-стена) или в редовете "
+    "легнали.":
+        "Avoided panels remain where there is no free end (next to a corner, opposite the stem of a T-wall) or in "
+        "the horizontal rows.",
+    "📦 Сравнение: по алгоритъма и с дъски": "📦 Comparison: by the algorithm and with timber",
+    "По алгоритъма": "By the algorithm",
+    "Разлика": "Difference",
+    "Остават (с дъски)": "Remaining (with timber)",
+    "(не е във файловете)": "(not in the files)",
+    "„Остават“ - наличността минус нужното за целия проект с дъски (шпилките - заедно с другите TR 12); празна "
+    "наличност не се проверява.":
+        "\"Remaining\" - the stock minus the need of the whole project with timber (the tie rods - together with the "
+        "other TR 12); empty stock is not checked.",
+    "🔩 Шпилки зад дъските - изчисление": "🔩 Tie rods behind the timber - calculation",
+    "Натискът на прясния бетон: 25 kN/m³ x дълбочината, най-много 60 kN/m². Всяко ниво на ригелите поема лентата "
+    "до средата между съседните нива; брой = сила / товара на една шпилка TR 12 ({kn} kN), нагоре. Това е оценка, "
+    "не данни на TEKO - проверка от конструктор.":
+        "Fresh concrete pressure: 25 kN/m³ x depth, at most 60 kN/m². Each waling level takes the band up to the "
+        "middle between the neighbouring levels; number = force / load of one TR 12 tie rod ({kn} kN), rounded up. "
+        "This is an estimate, not TEKO data - to be checked by a structural engineer.",
+    "Край": "End",
+    "см": "cm",
+    "Ширина на челото (см)": "End width (cm)",
+    "Дъски (см)": "Timber (cm)",
+    "По нивата: височина - сила - брой": "By levels: height - force - number",
+    "На край (бр.)": "Per end (pcs)",
+    "Няма елементи с дъски.": "No elements with timber.",
+    "📄 Файлове - вариант с дъски": "📄 Files - timber variant",
+    "📄 PDF чертежи (с дъски)": "📄 PDF drawings (with timber)",
+    "📊 Excel КСС и чертежи (с дъски)": "📊 Excel BoQ and drawings (with timber)",
+    "📄 Word оферта (с дъски)": "📄 Word offer (with timber)",
+    "📥 Изтегли PDF (с дъски)": "📥 Download PDF (with timber)",
+    "📥 Изтегли Excel (с дъски)": "📥 Download Excel (with timber)",
+    "📥 Изтегли оферта (с дъски)": "📥 Download offer (with timber)",
 }
 
 # Инструкцията за ръчно въвеждане (таб 1)
