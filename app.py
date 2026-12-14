@@ -19,6 +19,7 @@ from docx.oxml.ns import nsdecls
 from gemini_agent2 import analyze_blueprint, partial_answer
 import ai_chat
 import takt as takt_mod
+import wood_ends
 from drawing_generator import (generate_pdf_drawings, generate_top_view_buf, generate_front_view_buf,
                                group_front_bufs)
 from excel_export import (KSS_ITEMS, generate_excel, stock_to_excel, stock_from_excel,
@@ -337,6 +338,111 @@ def join_drawing_groups(groups):
         parts.append(part)
     parts = [p for p in parts if len(p)]
     return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=DATA_COLUMNS)
+
+def known_drawings():
+    """Имената на чертежите на проекта по реда на качване: запазените с проекта и тези само в сесията."""
+    pid = st.session_state.get("current_project")
+    project = st.session_state["projects"].get(pid) or {}
+    names = list(project.get("drawings") or {})
+    names += [name for (p, name) in st.session_state.get("drawing_files", {}) if p == pid and name]
+    return list(dict.fromkeys(names))
+
+def project_drawing_groups(df):
+    """
+    Чертежите на проекта (потребителят, 11.12.2026 - няколко чертежа в 3D плана): тези от таблицата и качените с
+    „➕ Добави нов чертеж“, още без елементи - всеки след чертежа, качен преди него (новите - най-отдолу).
+    """
+    groups = drawing_groups(df)
+    order = known_drawings()
+    for name in order:
+        if name in [n for n, _part in groups]:
+            continue
+        before = [n for n in order[:order.index(name)] if n in [g for g, _part in groups]]
+        at = [g for g, _part in groups].index(before[-1]) + 1 if before else len(groups)
+        groups.insert(at, (name, df.iloc[0:0]))
+    return groups
+
+def insert_drawing_group(groups, drawing, part):
+    """Елементите на нов чертеж в таблицата - на мястото на чертежа сред разделите на 3D плана (иначе най-отдолу)."""
+    names = [n for n, _part in project_drawing_groups(join_drawing_groups(groups))]
+    if drawing not in names:
+        return groups + [(drawing, part)]
+    before = [n for n in names[:names.index(drawing)] if n in [g for g, _p in groups]]
+    at = [g for g, _p in groups].index(before[-1]) + 1 if before else 0
+    return groups[:at] + [(drawing, part)] + groups[at:]
+
+def drawing_numbers():
+    """Номерът на всеки чертеж („Чертеж 2“) - по разделите в 3D плана (и чертежите без елементи)."""
+    return {name: i for i, (name, _part) in enumerate(project_drawing_groups(st.session_state["edited_df"]), 1)}
+
+def drawing_file_name(name):
+    """Името на файла на чертежа (както е качен) - от сесията или от проекта, без теглене от Drive; "" - няма."""
+    file = st.session_state.get("drawing_files", {}).get(drawing_file_key(name))
+    if file:
+        return file["name"]
+    project = st.session_state["projects"].get(st.session_state.get("current_project")) or {}
+    return ((project.get("drawings") or {}).get(name) or {}).get("file_name") or ""
+
+def drawing_title(i, name):
+    """
+    „Чертеж 2: план.pdf“ (i - от 0); с друго име - и файлът: „Чертеж 2: Етаж 2 (план.pdf)“ (потребителят,
+    11.12.2026); името „Чертеж 2“ - не два пъти; без чертеж - „Без чертеж (въведени ръчно)“.
+    """
+    if not name:
+        return t("Без чертеж (въведени ръчно)")
+    title = name if name == t("Чертеж {i}", i=i + 1) else t("Чертеж {i}: {name}", i=i + 1, name=name)
+    file_name = drawing_file_name(name)
+    return f"{title} ({file_name})" if file_name and file_name != name else title
+
+def file_suffix(drawing):
+    """Името на чертежа за името на файла (без знаците, които Windows не приема)."""
+    return "_" + re.sub(r'[\\/:*?"<>|\s]+', "_", drawing).strip("_") if drawing else ""
+
+def rename_drawing_everywhere(dname, new_name, names):
+    """
+    Чертежът сменя името си: редовете в таблицата, забележките, файлът, местата от Gemini и в 3D плана (и с
+    проекта). Грешка (текст) или None.
+    """
+    new_name = new_name.strip()
+    if not new_name or new_name in [n for n in names if n != dname]:
+        return t("Името е празно или вече има такъв чертеж.")
+    if new_name == dname:
+        return None
+    df = st.session_state["edited_df"]
+    if "drawing" in df.columns:
+        df.loc[df["drawing"].map(drawing_name) == dname, "drawing"] = new_name
+    notes = st.session_state.get("drawing_notes", {})
+    if dname in notes:
+        notes[new_name] = notes.pop(dname)
+    for store_key in ("drawing_files", "drawing_places"):
+        saved = st.session_state.get(store_key, {})
+        if drawing_file_key(dname) in saved:
+            saved[drawing_file_key(new_name)] = saved.pop(drawing_file_key(dname))
+    projects_store.rename_drawing(st.session_state["projects"], st.session_state["current_project"],
+                                  dname, new_name)
+    reset_table_editors()
+    save_current_project()
+    st.session_state.pop("floor_pdf_all", None)
+    return None
+
+def document_scope(df_calc, key, on_change=None):
+    """
+    За кои чертежи е файлът (потребителят, 11.12.2026): всички (общ файл) или един. -> (редовете, името на чертежа
+    или None - всички). С един чертеж - без избор. Корекциите от таб 3 и тактовете са за целия проект - при един
+    чертеж не се прилагат.
+    """
+    groups = [(name, part) for name, part in drawing_groups(df_calc) if len(part)]
+    if len(groups) < 2:
+        return df_calc, None
+    numbers = drawing_numbers()
+    titles = [drawing_title(numbers.get(name, i + 1) - 1, name) for i, (name, _part) in enumerate(groups)]
+    options = [None] + list(range(len(groups)))
+    choice = st.selectbox(t("За кои чертежи:"), options, key=key, on_change=on_change,
+                          format_func=lambda i: t("📚 Всички чертежи (общ файл)") if i is None else titles[i])
+    if choice is None or choice >= len(groups):
+        return df_calc, None
+    st.caption(t("Само за този чертеж - без корекциите на бройките и без тактовете (те са за целия проект)."))
+    return groups[choice][1], groups[choice][0] or t("Без чертеж (въведени ръчно)")
 
 def drawing_file_key(drawing):
     return (st.session_state.get("current_project"), drawing)
@@ -1387,6 +1493,9 @@ PDF_DIRECT_MAX_MB = 50      # Gemini приема PDF до 50 MB (над ~18 MB 
 PDF_DIRECT_MIN_NUMBERS = 20  # най-малко толкова числа в текстовия слой - иначе е сканиран / кóтите са линии
 # Как да се разчете PDF (потребителят, 20.11.2026): автоматично - по текстовия слой; или избрано на ръка
 READ_MODES = ["Автоматично", "Като текст (PDF)", "Като картина"]
+# моделите за разчитане (потребителят, 24.11.2026, по страницата на Google): 3.1 Pro е само „-preview“,
+# 2.5 Pro спира на 01.12.2026; Gemini 4 - нов, за проба
+READ_MODELS = ["gemini-3.8-flash", "gemini-3.1-pro-preview", "gemini-3.6-flash", "gemini-4-hydrogen"]
 
 def pdf_for_gemini(uploaded_file, mode="Автоматично"):
     """PDF-ът направо към Gemini (потребителят, 20.11.2026): кóтите от текстовия слой се четат като текст, без
@@ -1683,7 +1792,7 @@ def open_project(pid):
     st.session_state["current_project"] = pid
     elements = project["elements"]
     st.session_state["edited_df"] = EMPTY_DF.copy() if elements is None else elements.copy()
-    for key in ("excel_bytes", "delete_project_id", "drawing_notes", "delete_drawing"):
+    for key in ("excel_bytes", "delete_project_id", "drawing_notes", "delete_drawing", "floor_pdf_all"):
         st.session_state.pop(key, None)
     # запазените с проекта чертежи: забележките на AI и местата от Gemini (файлът - при нужда, drawing_file)
     for name, info in (project.get("drawings") or {}).items():
@@ -1824,13 +1933,14 @@ load_stock_once()  # преди табовете - предупреждения�
 # номерата - по реда на табовете (26.11.2026); 3D планът - в таб 1 на мястото на таблица 1, таблица 1 - в таб 2
 # (потребителят, 29.11.2026), „Таблица с кофражни елементи“ (30.11.2026); спецификацията (стар таб 3) - в таб 2 под
 # таблицата, „Тактово редене“ - последен (01.12.2026); заглавията вътре („3.“ ... „7.“) не са преномерирани
-tab1, tab2, tab4, tab5, tab6, tab7 = st.tabs([t(label) for label in (
+tab1, tab2, tab4, tab5, tab6, tab7, tab8 = st.tabs([t(label) for label in (
     "📐 Чертеж и Редактиране",
     "✏️ Таблица с кофражни елементи",
     "📄 PDF Чертежи",
     "📄 Оферта",
     "📦 Складова наличност",
     "🔁 Тактово редене",
+    "🪵 Без малки панели",   # потребителят, 14.12.2026 - дъски на свободните краища вместо малки панели
 )])
 
 def element_column_config():
@@ -1904,7 +2014,7 @@ def render_drawing_notes():
     Пазят се докато страницата е отворена.
     """
     notes = st.session_state.get("drawing_notes", {})
-    numbers = {name: i for i, (name, _part) in enumerate(drawing_groups(st.session_state["edited_df"]), 1)}
+    numbers = drawing_numbers()
     shown = [(name, items) for name, items in notes.items() if items and name in numbers]
     if not shown:
         return
@@ -1931,10 +2041,12 @@ def render_uploaded_drawings():
     project = st.session_state["projects"].get(st.session_state.get("current_project")) or {}
     saved = project.get("drawings") or {}
     session_files = st.session_state.get("drawing_files", {})
-    names = [name for name, _part in drawing_groups(st.session_state["edited_df"]) if name]
+    numbers = drawing_numbers()   # и чертежите без елементи - по разделите в 3D плана
+    names = [name for name in numbers if name]
     names += [name for name in saved if name not in names]
     lines = []
-    for i, name in enumerate(names, 1):
+    for name in names:
+        i = numbers.get(name, len(numbers) + 1)
         info, file = saved.get(name), session_files.get(drawing_file_key(name))
         if info:
             size, file_name = info.get("size") or 0, info.get("file_name") or name
@@ -1954,7 +2066,9 @@ def render_uploaded_drawings():
         st.markdown("**" + t("Качен чертеж") + ":**  \n" + "  \n".join(lines))
 
 def render_drawing_manager(groups):
-    """Чертежите в проекта: преименуване и изтриване (с потвърждение). Незаписаните промени в таблиците се губят."""
+    """Чертежите в проекта: преименуване и изтриване (с потвърждение). Незаписаните промени в таблиците се губят.
+    groups - и чертежите без елементи (качени в 3D плана)."""
+    numbers = drawing_numbers()
     with st.expander(t("📄 Чертежи в проекта ({n}) - преименуване и изтриване", n=len(groups))):
         st.caption(t("Първо натиснете „💾 Запази и Изчисли“ - незаписаните промени в таблиците се губят."))
         for i, (dname, part) in enumerate(groups):
@@ -1963,27 +2077,14 @@ def render_drawing_manager(groups):
                 c_name.text_input(t("Без чертеж ({n} елемента)", n=len(part)),
                                   value=t("Без чертеж (въведени ръчно)"), disabled=True, key=f"drawing_name_{i}_")
             else:
-                new_name = c_name.text_input(t("Чертеж {i} ({n} елемента)", i=i + 1, n=len(part)), value=dname,
+                new_name = c_name.text_input(t("Чертеж {i} ({n} елемента)", i=numbers.get(dname, i + 1), n=len(part)),
+                                             value=dname,
                                              key=f"drawing_name_{i}_{dname}")
             if dname and c_save.button(t("✏️ Преименувай"), key=f"rename_drawing_{i}", use_container_width=True):
-                others = [n for n, _p in groups if n != dname]
-                new_name = new_name.strip()
-                if not new_name or new_name in others:
-                    st.warning(t("Името е празно или вече има такъв чертеж."))
+                error = rename_drawing_everywhere(dname, new_name, [n for n, _p in groups])
+                if error:
+                    st.warning(error)
                 else:
-                    df = st.session_state["edited_df"]
-                    df.loc[df["drawing"].map(drawing_name) == dname, "drawing"] = new_name
-                    notes = st.session_state.get("drawing_notes", {})
-                    if dname in notes:
-                        notes[new_name] = notes.pop(dname)
-                    for store_key in ("drawing_files", "drawing_places"):
-                        saved = st.session_state.get(store_key, {})
-                        if drawing_file_key(dname) in saved:
-                            saved[drawing_file_key(new_name)] = saved.pop(drawing_file_key(dname))
-                    projects_store.rename_drawing(st.session_state["projects"], st.session_state["current_project"],
-                                                  dname, new_name)
-                    reset_table_editors()
-                    save_current_project()
                     st.rerun()
             if st.session_state.get("delete_drawing") == dname:
                 c_del.button(t("Отказ"), key=f"cancel_delete_drawing_{i}", use_container_width=True,
@@ -2003,6 +2104,7 @@ def render_drawing_manager(groups):
                     reset_table_editors()
                     save_current_project()
                     st.session_state.pop("excel_bytes", None)
+                    st.session_state.pop("floor_pdf_all", None)
                     st.rerun()
             elif c_del.button(t("🗑 Изтрий"), key=f"delete_drawing_{i}", use_container_width=True):
                 st.session_state["delete_drawing"] = dname
@@ -2019,12 +2121,14 @@ def elapsed_label(seconds):
     minutes, secs = divmod(int(seconds), 60)
     return t("{m} мин {s} с", m=minutes, s=secs) if minutes else t("{s} с", s=secs)
 
-def start_reading(api_key, processed_img, pdf_bytes, model, double_check, drawing, replace_drawing, uploaded_file):
-    """Разчитането - във фонова нишка; състоянието - в st.session_state["reading_job"] (остава при презареждане)."""
+def start_reading(api_key, processed_img, pdf_bytes, model, double_check, drawing, replace_drawing, uploaded_file,
+                  floor=None, floor_open=None):
+    """Разчитането - във фонова нишка; състоянието - в st.session_state["reading_job"] (остава при презареждане).
+    floor / floor_open - от раздела на чертежа в 3D плана (името му и ключът на раздела)."""
     job = {"progress": {"text": "", "model": model}, "stop": threading.Event(), "started": time.monotonic(),
            "drawing": drawing, "replace": replace_drawing, "pdf": bool(pdf_bytes), "double_check": double_check,
            "file": {"name": uploaded_file.name, "type": uploaded_file.type, "data": uploaded_file.getvalue()},
-           "result": None, "error": None, "done": False, "stopped": None}
+           "result": None, "error": None, "done": False, "stopped": None, "floor": floor, "floor_open": floor_open}
     notes_language = st.session_state.get("lang", "bg")
 
     def run():   # без st.* - нишката е извън Streamlit
@@ -2075,20 +2179,22 @@ def apply_reading(job, blueprint_data, used_model):
     df_ai["drawing"] = drawing
     groups = drawing_groups(st.session_state["edited_df"])
     new_part = thickness_to_walls(df_ai)
-    if job["replace"]:   # на мястото на старите елементи на чертежа
+    if job["replace"] and drawing in [n for n, _part in groups]:   # на мястото на старите елементи на чертежа
         groups = [(n, new_part if n == drawing else part) for n, part in groups]
-    else:
-        groups.append((drawing, new_part))
+    else:   # нов чертеж или чертеж без елементи (от 3D плана) - на мястото на раздела му
+        groups = insert_drawing_group(groups, drawing, new_part)
     st.session_state["edited_df"] = join_drawing_groups(groups)
     reset_table_editors()
     save_current_project()   # платеното разчитане не се губи при F5
     st.session_state.pop("excel_bytes", None)
-    st.success(t("✅ Готово! Разчетено с: **{model}**", model=used_model) + " " +
+    st.session_state.pop("floor_pdf_all", None)
+    message = (t("✅ Готово! Разчетено с: **{model}**", model=used_model) + " " +
                t("Чертеж „{name}“: {n} елемента - записани в проекта.", name=drawing, n=len(new_part)) + " " +
                (t("Изпратен като PDF (с текста в него).") if job["pdf"] else
                 t("Изпратен като изображения на страниците.")) +
                (" " + t("Качен през File API (голям файл) и изтрит след разчитането.")
                 if blueprint_data.get("file_api") else ""))
+    st.success(message)
     # противоречия и несигурности в чертежа - потребителят проверява таблицата;
     # показват се точно над таблица 1 (render_drawing_notes)
     notes = list(blueprint_data.get("notes") or [])
@@ -2097,13 +2203,19 @@ def apply_reading(job, blueprint_data, used_model):
     st.session_state.setdefault("drawing_notes", {})[drawing] = notes + sources
     # самият чертеж - за фона в 3D плана (без ново качване) и с проекта в Google Drive (потребителят, 30.11.2026)
     store_drawing_file(drawing, keep_drawing_file(drawing, job["file"]))
+    if job.get("floor") is not None:   # от раздела на чертежа в 3D плана - съобщението след презареждането
+        st.session_state["floor_read_msg"] = (drawing, message)
+        st.session_state.setdefault("floor_open", {})[job["floor_open"]] = True
+        st.rerun()
 
-def render_reading_job():
+def render_reading_job(floor=None):
     """Текущото разчитане: време и „⏹ Спри разчитането“, докато Gemini пише; после - резултатът в таблицата или
-    (след „Спри“) изборът да се запази написаното дотук."""
+    (след „Спри“) изборът да се запази написаното дотук. floor - разчитане от раздела на този чертеж в 3D плана
+    (показва се там, не в „Качване на чертеж и AI разчитане“)."""
     job = st.session_state.get("reading_job")
-    if not job:
+    if not job or job.get("floor") != floor:
         return
+    sfx = "" if floor is None else "_" + job["floor_open"]   # ключовете на бутоните - различни в раздела
     if job["stopped"] is not None:
         data = job["stopped"]
         n = len(data["elements"])
@@ -2114,7 +2226,7 @@ def render_reading_job():
         st.warning(t("⛔ Разчитането е спряно. Gemini беше написал {n} елемента от чертежа „{name}“ - останалите "
                      "липсват.", n=n, name=job["drawing"]))
         c_keep, c_drop = st.columns(2)
-        if c_keep.button(t("💾 Запази разчетените {n} елемента", n=n), type="primary", key="reading_keep",
+        if c_keep.button(t("💾 Запази разчетените {n} елемента", n=n), type="primary", key="reading_keep" + sfx,
                          use_container_width=True):
             st.session_state.pop("reading_job", None)
             data["notes"] = [STOPPED_NOTE] + data["notes"]
@@ -2123,12 +2235,12 @@ def render_reading_job():
                 apply_reading(job, data, job["progress"].get("model"))
             except Exception as e:
                 st.error(t("Грешка при анализа: {error}", error=e))
-        elif c_drop.button(t("🗑 Изхвърли"), key="reading_drop", use_container_width=True):
+        elif c_drop.button(t("🗑 Изхвърли"), key="reading_drop" + sfx, use_container_width=True):
             st.session_state.pop("reading_job", None)
             st.info(t("Разчетеното е изхвърлено - нищо не е записано."))
         return
     status = st.empty()
-    st.button(t("⏹ Спри разчитането"), key="reading_stop", on_click=stop_reading, use_container_width=True)
+    st.button(t("⏹ Спри разчитането"), key="reading_stop" + sfx, on_click=stop_reading, use_container_width=True)
     while not job["done"]:   # клик на „Спри“ (или друг бутон) прекъсва цикъла - разчитането продължава
         written = job["progress"]["text"].count('"type"')
         status.info(t("⏳ Извличане на вертикални кофражни елементи... {time}",
@@ -2183,14 +2295,7 @@ with tab1:
                 
                 selected_model = st.selectbox(
                     t("Избери AI модел за разчитане:"),
-                    # моделите (потребителят, 24.11.2026, по страницата на Google): 3.1 Pro е само „-preview“,
-                    # 2.5 Pro спира на 01.12.2026; Gemini 4 - нов, за проба
-                    options=[
-                        "gemini-3.8-flash",
-                        "gemini-3.1-pro-preview",
-                        "gemini-3.6-flash",
-                        "gemini-4-hydrogen"
-                    ],
+                    options=READ_MODELS,
                     index=0,
                     help=t("Изберете кой модел на Gemini да анализира чертежа."),
                     key="ai_model"
@@ -2211,7 +2316,7 @@ with tab1:
                 # Чертежът се добавя в отделна таблица под таблиците на вече разчетените (18.11.2026);
                 # повторно разчитане на същия файл - замяна на елементите му или нов чертеж
                 drawing = uploaded_file.name
-                existing = [name for name, _part in drawing_groups(st.session_state["edited_df"]) if name]
+                existing = [name for name, _part in project_drawing_groups(st.session_state["edited_df"]) if name]
                 replace_drawing = False
                 if drawing in existing:
                     choice = st.radio(t("Чертеж „{name}“ вече е разчетен в този проект:", name=drawing),
@@ -2222,7 +2327,7 @@ with tab1:
                         drawing = unique_drawing_name(drawing, existing)
                 elif existing:
                     st.caption(t("Елементите ще се добавят като Чертеж {n} под вече разчетените.",
-                                 n=len(drawing_groups(st.session_state["edited_df"])) + 1))
+                                 n=len(project_drawing_groups(st.session_state["edited_df"])) + 1))
 
                 if not api_key:
                     st.warning(t("⚠️ Моля, въведете Gemini API Key в страничното меню."))
@@ -2307,14 +2412,16 @@ with tab2:
 
     groups = drawing_groups(st.session_state["edited_df"]) or [("", st.session_state["edited_df"])]
     named = any(name for name, _part in groups)
-    if named:
-        render_drawing_manager(groups)
+    all_groups = project_drawing_groups(st.session_state["edited_df"])   # и качените в 3D плана без елементи
+    if any(name for name, _part in all_groups):
+        render_drawing_manager([g for g in all_groups if g[0] or len(g[1])])
+    numbers = drawing_numbers()
     side_tables = []   # (контейнер, частите) - страните на обединените елементи
     with st.form("manual_elements_form"):
         edited_groups, merged = [], []
         for i, (dname, part) in enumerate(groups):
             if named:   # отделна таблица за всеки чертеж, под заглавие
-                title = (t("📄 Чертеж {i}: {name}", i=i + 1, name=dname) if dname
+                title = (t("📄 Чертеж {i}: {name}", i=numbers.get(dname, i + 1), name=dname) if dname
                          else t("📄 Без чертеж (въведени ръчно)"))
                 st.markdown(f"#### {title}")
                 st.caption(t("{n} елемента", n=len(part)))
@@ -2382,7 +2489,8 @@ with tab2:
             t("Към кой чертеж?"), options=drawing_options, index=len(groups) - 1,
             format_func=lambda i: (t("➕ Нова таблица…") if i == "new"
                                    else t("Без чертеж (въведени ръчно)") if i == "manual" or not groups[i][0]
-                                   else t("Чертеж {i}: {name}", i=i + 1, name=groups[i][0])),
+                                   else t("Чертеж {i}: {name}", i=numbers.get(groups[i][0], i + 1),
+                                          name=groups[i][0])),
             key="new_element_drawing")
         new_table_name = col_new_name.text_input(
             t("Име на новата таблица"), placeholder=t("напр. Етаж 2 - ръчно"), key="new_table_name",
@@ -2399,7 +2507,7 @@ with tab2:
         if add_btn and new_type is None:
             st.warning(t("Изберете тип елемент и натиснете отново „➕ Добави елемент“."))
         elif add_btn and target == "new" and (not new_table_name
-                                              or new_table_name in [name for name, _part in groups]):
+                                              or new_table_name in [name for name, _part in all_groups]):
             st.warning(t("Напишете име на новата таблица, което го няма в проекта, и натиснете отново "
                          "„➕ Добави елемент“."))
         elif add_btn or submit_btn:
@@ -2422,6 +2530,7 @@ with tab2:
             st.session_state["edited_df"] = thickness_to_walls(join_drawing_groups(edited_groups), migrate=False)
             save_current_project()
             st.session_state.pop("excel_bytes", None)  # старият Excel вече не отговаря на таблицата
+            st.session_state.pop("floor_pdf_all", None)
             # Таблицата се разпознава по данните си: без презареждане следващата промяна
             # се прави в старата таблица и при следващия запис се губи (връщат се предишните стойности).
             st.session_state["table_saved"] = True
@@ -2452,7 +2561,7 @@ def render_elements_preview():
     preview_named = any(name for name, _part in preview_groups)
     for i, (dname, part) in enumerate(preview_groups):
         if preview_named:   # по чертежи, както таблиците
-            st.markdown("**" + (t("📄 Чертеж {i}: {name}", i=i + 1, name=dname) if dname
+            st.markdown("**" + (t("📄 Чертеж {i}: {name}", i=drawing_numbers().get(dname, i + 1), name=dname) if dname
                                 else t("📄 Без чертеж (въведени ръчно)")) + "**")
         shown = set()
         part_groups = part.apply(group_of, axis=1) if len(part) else pd.Series(dtype=object)
@@ -2686,17 +2795,22 @@ def render_specification_tab(df_calc):
         # смяна на езика - готовият файл вече не отговаря, създава се наново
         render_prices_box()
         excel_lang = doc_language_select("doc_lang_excel", on_change=lambda: st.session_state.pop("excel_bytes", None))
+        df_excel, excel_drawing = document_scope(df_calc, "scope_excel",
+                                                 on_change=lambda: st.session_state.pop("excel_bytes", None))
         if st.button(t("📊 Създай Excel (КСС и чертежи)"), key="make_excel"):
             with st.spinner(t("Генериране на Excel...")), document_language(excel_lang):
-                st.session_state["excel_bytes"] = generate_excel(build_drawing_elements(df_calc),
+                whole = excel_drawing is None   # корекциите и тактовете - само за целия проект
+                st.session_state["excel_bytes"] = generate_excel(build_drawing_elements(df_excel),
                                                                  kss_stock(), kss_prices(),
-                                                                 corrected_bom(),
-                                                                 totals=takt_totals(df_calc)).getvalue()
+                                                                 corrected_bom() if whole else {},
+                                                                 totals=takt_totals(df_excel) if whole else None
+                                                                 ).getvalue()
+                st.session_state["excel_name"] = f"Teko_KSS_i_Chertezhi{file_suffix(excel_drawing)}.xlsx"
         if st.session_state.get("excel_bytes"):
             st.download_button(
                 label=t("📥 Изтегли КСС и чертежи (Excel .xlsx)"),
                 data=st.session_state["excel_bytes"],
-                file_name="Teko_KSS_i_Chertezhi.xlsx",
+                file_name=st.session_state.get("excel_name", "Teko_KSS_i_Chertezhi.xlsx"),
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 use_container_width=True
             )
@@ -2712,30 +2826,32 @@ def render_pdf_tab(df_calc, current):
                                           value=current["client"] or "Няма посочен клиент")
 
         pdf_lang = doc_language_select("doc_lang_pdf")
+        df_pdf, pdf_drawing = document_scope(df_calc, "scope_pdf")
         if st.button(t("📄 Генерирай PDF Чертежи на обект"), type="primary", key="make_pdf"):
             with st.spinner(t("Генериране на векторни чертежи и PDF документ...")), document_language(pdf_lang):
-                pdf_elements = build_drawing_elements(df_calc)
+                pdf_elements = build_drawing_elements(df_pdf)
 
                 # общата сметка - сборът от сметките на елементите (същите числа като в таб 3)
                 project_full_bom = {}
                 for elem in pdf_elements:
                     for code, qty in elem["bom"].items():
                         project_full_bom[code] = project_full_bom.get(code, 0) + qty
-                # тактовото редене (01.12.2026), после корекциите от таб 3
-                project_full_bom = apply_corrections(takt_bom(project_full_bom, df_calc))
+                # тактовото редене (01.12.2026), после корекциите от таб 3 - само за целия проект
+                if pdf_drawing is None:
+                    project_full_bom = apply_corrections(takt_bom(project_full_bom, df_calc))
 
                 proj_info = {
-                    "project": proj_name_input,
+                    "project": proj_name_input + (f" - {pdf_drawing}" if pdf_drawing else ""),
                     "client": client_name_input
                 }
 
                 pdf_bytes = generate_pdf_drawings(pdf_elements, project_full_bom, proj_info,
-                                                  corrected=set(stored_corrections()))
+                                                  corrected=set(stored_corrections()) if pdf_drawing is None else set())
                 st.success(t("✅ PDF чертежите бяха генерирани успешно!"))
                 st.download_button(
                     label=t("📥 Изтегли пълен PDF с чертежи и спецификации"),
                     data=pdf_bytes,
-                    file_name="Teko_Drawings_And_Specification.pdf",
+                    file_name=f"Teko_Drawings_And_Specification{file_suffix(pdf_drawing)}.pdf",
                     mime="application/pdf",
                     use_container_width=True
                 )
@@ -2760,15 +2876,16 @@ def render_offer_tab(df_calc, current):
             price_m2 = st.number_input(t("Цена на m² (€):"), min_value=0.0, value=default_price, step=0.5)
 
         offer_lang = doc_language_select("doc_lang_offer")
+        df_offer, offer_drawing = document_scope(df_calc, "scope_offer")
         if st.button(t("📄 Създай Word оферта"), type="primary", key="make_offer"):
             with document_language(offer_lang):   # таблицата и документът - на езика на офертата
-                total_a = sum(element_dims_and_area(str(row.get("type", "wall")), row)[1] for _, row in df_calc.iterrows())
+                total_a = sum(element_dims_and_area(str(row.get("type", "wall")), row)[1] for _, row in df_offer.iterrows())
                 subtotal_val = total_a * price_m2
                 vat_val = subtotal_val * 0.20
                 grand_total_val = subtotal_val + vat_val
 
                 offer_table_rows = []
-                for group, items in calc_units(df_calc):   # обединен елемент - един ред (27.11.2026)
+                for group, items in calc_units(df_offer):   # обединен елемент - един ред (27.11.2026)
                     labels, dims, area, cnt = [], [], 0.0, 1
                     for _, row in items:
                         cnt = int(_row_float(row, "count", 1))
@@ -2788,7 +2905,7 @@ def render_offer_tab(df_calc, current):
                     })
 
                 # тактово редене (01.12.2026): площта - на панелите, нужни при тактовете; един ред с тактовете
-                by_takt = takt_offer_area(df_calc)
+                by_takt = takt_offer_area(df_calc) if offer_drawing is None else None
                 if by_takt:
                     total_a, takts = by_takt
                     subtotal_val = total_a * price_m2
@@ -2807,7 +2924,7 @@ def render_offer_tab(df_calc, current):
                         "Брой": 1, "Площ (m²)": total_a, "Обща сума (€)": total_a * price_m2}]
 
                 word_stream = generate_word_offer(
-                    offer_client, offer_project, offer_date_val, offer_type_sel,
+                    offer_client, offer_project + (f" - {offer_drawing}" if offer_drawing else ""), offer_date_val, offer_type_sel,
                     price_m2, offer_table_rows, total_a, subtotal_val, vat_val, grand_total_val
                 )
 
@@ -2815,7 +2932,7 @@ def render_offer_tab(df_calc, current):
                 st.download_button(
                     label=t("📥 Изтегли оферта (Word .docx)"),
                     data=word_stream,
-                    file_name="Teko_Commercial_Offer.docx",
+                    file_name=f"Teko_Commercial_Offer{file_suffix(offer_drawing)}.docx",
                     mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     use_container_width=True
                 )
@@ -3037,8 +3154,7 @@ def floor_apply(store, pieces, drawing, action, place=None, row_width_cm=ROW_WID
     store["edit_n"] = store.get("edit_n", 0) + 1
     for key in ("pdf", "dialog", "multi"):
         store.pop(key, None)
-    if part.empty:   # изтрит е последният елемент на чертежа
-        st.session_state.pop("floor_drawing", None)
+    st.session_state.pop("floor_pdf_all", None)   # и общият 3D PDF
     reset_table_editors()
     st.session_state["edited_df"] = new_df
     save_current_project()
@@ -3484,23 +3600,251 @@ def render_floor_edit(store, pieces, drawing, fkey, result, row_width_cm, side):
         show_floor_dialog(store, pieces, drawing, fkey, row_width_cm)
 
 
+class StoredFile(io.BytesIO):
+    """Запазеният файл на чертежа ({name, type, data}) като качен в st.file_uploader - за разчитането от 3D плана."""
+    def __init__(self, file):
+        super().__init__(file["data"])
+        self.name, self.type, self.size = file["name"], file["type"], len(file["data"])
+
+
+def drawing_file_ok(file):
+    """Файлът на чертежа се отваря (PDF или картина) - иначе 3D планът е без фон."""
+    try:
+        if file["type"] == "application/pdf":
+            with fitz.open(stream=file["data"], filetype="pdf") as doc:
+                return doc.page_count > 0
+        with Image.open(io.BytesIO(file["data"])) as img:
+            img.verify()
+        return True
+    except Exception:  # noqa: BLE001 - повреден или непълен файл
+        return False
+
+
+def floor_key(drawing):
+    """Ключът на чертежа в 3D плана (местата в сесията, полетата на раздела)."""
+    return hashlib.md5(f"{st.session_state.get('current_project')}|{drawing}".encode()).hexdigest()[:10]
+
+
+def render_new_drawing(names):
+    """
+    „➕ Добави нов чертеж“ (потребителят, 11.12.2026): файл и име (по желание) - запазва се с проекта (без елементи)
+    и най-отдолу се добавя още един 3D раздел за него; старите чертежи остават. Без име - името на файла, както при
+    разчитането в таб 1 (вече има такъв - „план.pdf (2)“).
+    """
+    with st.form("new_drawing_form", clear_on_submit=True, border=False):
+        name = st.text_input(t("Име на чертежа (по желание):"), placeholder=t("по подразбиране - името на файла"),
+                             key="new_drawing_name")
+        upload = st.file_uploader(t("Чертеж (PDF или картина):"), type=["pdf", "png", "jpg", "jpeg"],
+                                  key="new_drawing_file")
+        ok = st.form_submit_button(t("➕ Създай чертежа"), type="primary", use_container_width=True)
+    if not ok:
+        return
+    if upload is None:
+        st.warning(t("Изберете файла на чертежа (PDF или картина)."))
+        return
+    name = name.strip() or unique_drawing_name(upload.name, names)
+    if name in names:
+        st.warning(t("Името е празно или вече има такъв чертеж."))
+        return
+    file = keep_drawing_file(name, {"name": upload.name, "type": upload.type, "data": upload.getvalue()})
+    store_drawing_file(name, file)   # с проекта в Google Drive (без Drive - само докато страницата е отворена)
+    st.session_state.setdefault("floor_open", {})[floor_key(name)] = True
+    st.rerun()
+
+
+def render_floor_reading(drawing, part, names, fkey):
+    """
+    „🤖 AI разчитане на чертежа“ в раздела на чертежа (потребителят, 11.12.2026): като „Качване на чертеж и AI
+    разчитане“ в таб 1, но с файла на чертежа. Чертеж с елементи - „Замени елементите му“ или „Добави като нов
+    чертеж“ (нов раздел най-отдолу).
+    """
+    msg = st.session_state.get("floor_read_msg")
+    if msg and msg[0] == drawing:
+        st.session_state.pop("floor_read_msg", None)
+        st.success(msg[1])
+    job = st.session_state.get("reading_job")
+    if job and job.get("floor") == drawing:
+        render_reading_job(floor=drawing)
+        return
+    file = drawing_file(drawing)
+    with st.expander(t("🤖 AI разчитане на чертежа"), expanded=part.empty and file is not None):
+        if file is None:
+            st.caption(t("Файлът на чертежа не е зареден - качете го в „🖼️ Чертежът като фон“ отдолу."))
+            return
+        if not api_key:
+            st.warning(t("⚠️ Моля, въведете Gemini API Key в страничното меню."))
+            return
+        model = st.selectbox(t("Избери AI модел за разчитане:"), READ_MODELS, key=f"floor_ai_model_{fkey}",
+                             help=t("Изберете кой модел на Gemini да анализира чертежа."))
+        read_mode = "Като картина"
+        if file["type"] == "application/pdf":
+            read_mode = st.radio(t("Как да се разчете чертежът:"), READ_MODES, format_func=t, horizontal=True,
+                                 key=f"floor_read_mode_{fkey}")
+        double_check = st.checkbox(t("🔁 Двойна проверка (разчита чертежа два пъти и сравнява)"), value=False,
+                                   key=f"floor_double_check_{fkey}",
+                                   help=t("Разликите между двете разчитания излизат в забележките на AI - там "
+                                          "проверете таблицата. Отнема двойно време и изразходва двойно от "
+                                          "безплатното ограничение на ключа."))
+        target, replace = drawing, True
+        if len(part):
+            choice = st.radio(t("Чертеж „{name}“ вече е разчетен в този проект:", name=drawing),
+                              ["Замени елементите му", "Добави като нов чертеж"], format_func=t,
+                              key=f"floor_read_again_{fkey}")
+            replace = choice == "Замени елементите му"
+            if not replace:
+                target = unique_drawing_name(drawing, names)
+                st.caption(t("Елементите ще се добавят като нов чертеж „{name}“ най-отдолу.", name=target))
+        if job:
+            st.caption(t("⏳ Друг чертеж се разчита в момента - изчакайте го."))
+        if st.button(t("🔍 Разчети чертежа с Vision AI"), type="primary", key=f"floor_read_{fkey}",
+                     use_container_width=True, disabled=job is not None):
+            upload = StoredFile(file)
+            try:   # PDF с текстов слой - направо; иначе страниците като изображения
+                pdf_bytes = pdf_for_gemini(upload, read_mode)
+                processed_img = None if pdf_bytes else process_uploaded_file(upload)
+            except Exception as e:
+                st.error(t("Грешка при зареждането: {error}", error=e))
+                return
+            start_reading(api_key, processed_img, pdf_bytes, model, double_check, target, replace, upload,
+                          floor=drawing, floor_open=floor_key(target))
+            st.rerun()
+
+
+def floor_store_for_pdf(drawing, part, current):
+    """
+    Местата и фонът на чертеж за общия 3D PDF: от сесията, ако е отварян в 3D плана; иначе - както при отваряне
+    (фонът от файла с мащаба, запазените места, другите - по чертежа или под него).
+    """
+    fkey = floor_key(drawing)
+    opened = st.session_state.get("floor_plans", {}).get(fkey)
+    if opened and "auto_key" in opened:
+        return opened, fkey
+    saved = (current.get("floor") or {}).get(drawing) or {}
+    store = {"positions": {pid: dict(pos) for pid, pos in saved.items()}, "bg": None}
+    pieces = floor_pieces(part)
+    file = drawing_file(drawing)
+    if file is not None and drawing_file_ok(file):
+        page = int(st.session_state.get(f"floor_bg_page_{fkey}", 1))
+        places = st.session_state.get("drawing_places", {}).get(drawing_file_key(drawing))
+        if file["type"] == "application/pdf":
+            with fitz.open(stream=file["data"], filetype="pdf") as doc:
+                if f"floor_bg_page_{fkey}" not in st.session_state:   # страницата с плана (от разчитането)
+                    pages = [pg for pg in places_pages(places) if pg <= doc.page_count]
+                    page = max(set(pages), key=pages.count) if pages else 1
+                page = min(max(page, 1), doc.page_count)
+        bg = store["bg"] = floor_background(file, page)
+        bg["page"] = page
+        scale_key = f"floor_bg_scale_{fkey}"
+        if bg["pt_per_px"]:
+            bg["cm_per_px"] = bg["pt_per_px"] * 2.54 / 72 * float(st.session_state.get(scale_key, 50.0))
+        if st.session_state.get(f"floor_auto_{fkey}", True):
+            if scale_key not in st.session_state:
+                floor_auto_scale(store, scale_key, pieces, places)
+            auto, _how, _scale = drawing_places(
+                pieces, bg["w_px"], bg["h_px"], bg["cm_per_px"],
+                gemini_outlines(places, page, bg["w_px"], bg["h_px"]), bg["shapes"], bg["labels"])
+            store["positions"] = {**auto, **store["positions"]}
+        saved_width = (current.get("floor_bg") or {}).get(drawing)
+        if saved_width:
+            bg["cm_per_px"] = saved_width / bg["w_px"]
+    for p in pieces:   # обединените - на местата си от таблицата
+        if p["group_pos"]:
+            store["positions"][p["id"]] = dict(p["group_pos"])
+    ids = {p["id"] for p in pieces}
+    known = {pid: pos for pid, pos in store["positions"].items() if pid in ids}
+    bg = store["bg"]
+    store["positions"] = default_positions(pieces, known,
+                                           row_width_cm=bg["w_px"] * bg["cm_per_px"] if bg else ROW_WIDTH_CM)
+    return store, fkey
+
+
+def floor_pdf(drawing, part, current, store, fkey):
+    """3D PDF на един чертеж (на езика на документа - вика се в document_language); фонът - целият лист."""
+    info = {"project": current["name"], "client": current["client"] or dt("Няма посочен клиент"),
+            "drawing": drawing,
+            "date": current["date"].strftime("%d.%m.%Y") if hasattr(current["date"], "strftime") else ""}
+    background = None
+    bg = store.get("bg")
+    if bg and st.session_state.get(f"floor_bg_pdf_{fkey}", True):
+        background = {"image": Image.open(io.BytesIO(bg["jpeg"])), "cm_per_px": bg["cm_per_px"], "full": True}
+    return generate_floor_pdf(floor_pieces(part), store["positions"], info, background)
+
+
+def floor_pdf_all(groups, current):
+    """Общият 3D PDF (потребителят, 11.12.2026): по една страница за всеки чертеж с елементи."""
+    out = fitz.open()
+    for drawing, part in groups:
+        if part.empty:
+            continue
+        store, fkey = floor_store_for_pdf(drawing, part, current)
+        with fitz.open(stream=floor_pdf(drawing, part, current, store, fkey), filetype="pdf") as doc:
+            out.insert_pdf(doc)
+    data = out.tobytes()
+    out.close()
+    return data
+
+
 @st.fragment
 def render_floor_tab(df_calc, current):
     st.subheader(t("🏗️ 3D план"))
     if st.session_state.pop("floor_saved", False):
         st.success(t("✅ Таблицата с кофражни елементи е обновена и проектът е записан."))
     df_calc = df_calc.reset_index(drop=True)   # редовете по позиция - както в таблица 1 (промените от плана)
-    groups = [(name, part) for name, part in drawing_groups(df_calc) if len(part)]
+    # всички чертежи един под друг, и новите - още без елементи (потребителят, 11.12.2026)
+    groups = [(name, part) for name, part in project_drawing_groups(df_calc) if len(part) or name]
     if not groups:   # празен проект - първият елемент може и от плана
         st.info(t("ℹ️ Няма елементи - добавете ги с „➕ Нов елемент“ вдясно от плана или в таблицата с кофражни елементи."))
         groups = [("", df_calc.iloc[0:0])]
-    choice = 0
-    if len(groups) > 1:
-        choice = st.selectbox(t("Чертеж (етаж):"), range(len(groups)), key="floor_drawing",
-                              format_func=lambda i: (t("Чертеж {i}: {name}", i=i + 1, name=groups[i][0])
-                                                     if groups[i][0] else t("Без чертеж (въведени ръчно)")))
-    drawing, part = groups[choice]
-    fkey = hashlib.md5(f"{current['id']}|{drawing}".encode()).hexdigest()[:10]
+    names = [name for name, _part in groups]
+    opened = st.session_state.setdefault("floor_open", {})
+    job = st.session_state.get("reading_job") or {}
+    for i, (drawing, part) in enumerate(groups):
+        fkey = floor_key(drawing)
+        # сгънати (по-малко памет и по-бързо в облака) - отворен е последният, докато не се смени на ръка
+        is_open = opened.get(fkey, i == len(groups) - 1) or (bool(drawing) and job.get("floor") == drawing)
+        with st.container(border=True, key=f"floor_section_{fkey}"):
+            render_floor_drawing(i, drawing, part, names, current, fkey, is_open)
+    # най-долу: нов чертеж (още един такъв раздел), езикът на PDF-ите и общият PDF
+    with_all = sum(1 for _name, g in groups if len(g)) > 1   # при повече от един чертеж с елементи
+    col_new, col_lang, col_all = st.columns(3, vertical_alignment="bottom")
+    with col_new.popover(t("➕ Добави нов чертеж"), use_container_width=True):
+        render_new_drawing(names)
+    with col_lang:
+        floor_lang = doc_language_select("doc_lang_floor")
+    if with_all and col_all.button(t("📚 Общ 3D PDF (всички чертежи)"), key="make_floor_pdf_all",
+                                   type="primary", use_container_width=True,
+                                   help=t("По една страница за всеки чертеж - с местата и фона, запазени за него.")):
+        with st.spinner(t("Чертане на 3D плана...")), document_language(floor_lang):
+            st.session_state["floor_pdf_all"] = floor_pdf_all(groups, current)
+    if with_all and st.session_state.get("floor_pdf_all"):
+        st.download_button(t("📥 Изтегли общия 3D план (PDF)"), data=st.session_state["floor_pdf_all"],
+                           file_name="Teko_3D_Plan_vsichki.pdf", mime="application/pdf", use_container_width=True,
+                           key="download_floor_pdf_all")
+
+
+def render_floor_drawing(i, drawing, part, names, current, fkey, is_open):
+    """Един чертеж в 3D плана: заглавие, име, сгъване, AI разчитане, фонът, планът, елементите и неговият 3D PDF."""
+    col_title, col_name, col_open = st.columns([5, 1, 1], vertical_alignment="bottom")
+    col_title.markdown("### 📄 " + drawing_title(i, drawing))
+    col_title.caption(t("{n} елемента", n=len(part)))
+    opened = st.session_state.setdefault("floor_open", {})
+    if drawing:   # „Без чертеж (въведени ръчно)“ - без име (както в таблицата)
+        with col_name.popover(t("✏️ Име"), use_container_width=True):
+            new_name = st.text_input(t("Име на чертежа:"), value=drawing, key=f"floor_rename_drawing_{fkey}")
+            if st.button(t("✏️ Преименувай"), key=f"floor_rename_drawing_ok_{fkey}", type="primary",
+                         use_container_width=True):
+                error = rename_drawing_everywhere(drawing, new_name, names)
+                if error:
+                    st.warning(error)
+                else:
+                    opened[floor_key(new_name.strip())] = is_open
+                    st.rerun()
+    col_open.button(t("▾ Сгъни") if is_open else t("▸ Отвори"), key=f"floor_toggle_{fkey}",
+                    use_container_width=True, on_click=lambda: opened.__setitem__(fkey, not is_open))
+    if not is_open:
+        return
+    if drawing:
+        render_floor_reading(drawing, part, names, fkey)
     plans = st.session_state.setdefault("floor_plans", {})
     if fkey not in plans:   # местата, запазени с проекта (30.11.2026) - остават, където са (не се местят по чертежа)
         saved = (current.get("floor") or {}).get(drawing) or {}
@@ -3539,6 +3883,9 @@ def render_floor_tab(df_calc, current):
         elif drawing:
             st.caption(t("Файлът на „{name}“ не е зареден (пази се само докато страницата е отворена) - качете го "
                          "тук или в таб 1.", name=drawing))
+        if file is not None and not drawing_file_ok(file):   # повреден файл - без фон, другите чертежи остават
+            st.warning(t("⚠️ Файлът „{name}“ не може да се отвори - качете го отново тук.", name=file["name"]))
+            file = None
         if file is not None:
             page = 1
             if file["type"] == "application/pdf":
@@ -3626,6 +3973,7 @@ def render_floor_tab(df_calc, current):
         store["auto_key"] = auto_key
         store["auto_n"] = store.get("auto_n", 0) + 1   # компонентът взима новите места
         store.pop("pdf", None)
+        st.session_state.pop("floor_pdf_all", None)   # и общият 3D PDF
     # обединените елементи - на местата си от таблицата (group_pos, пази се в архива); веднъж за всяка стойност
     # (фрагментът се презарежда със старата таблица - иначе ще ги върне назад)
     seen = store.setdefault("group_seen", {})
@@ -3699,6 +4047,7 @@ def render_floor_tab(df_calc, current):
             store.setdefault("moved", set()).update(changed)   # остават при ново поставяне по чертежа
             store["positions"].update(moved)
             store.pop("pdf", None)  # готовият PDF е със старите места
+            st.session_state.pop("floor_pdf_all", None)   # и общият 3D PDF
             by_id = {p["id"]: p for p in pieces}
             grouped = [pid for pid in changed if by_id[pid]["group"]]
             if grouped:   # обединен елемент - мястото се записва (остава след F5)
@@ -3724,7 +4073,7 @@ def render_floor_tab(df_calc, current):
                          "отдолу (със Shift - по-фино), само на екрана. Нагласете го, докато бетонът на чертежа съвпадне с "
                          "елементите, и натиснете „💾 Запази мащаба“ - пази се с проекта, елементите остават, където са."))
 
-    col_reset, col_lang, col_pdf = st.columns([1, 1, 1], vertical_alignment="bottom")
+    col_reset, col_pdf = st.columns(2, vertical_alignment="bottom")
     if col_reset.button(t("↺ Подреди наново"), key=f"floor_reset_{fkey}",
                         help=t("Връща елементите на местата им по чертежа, другите - един до друг под него "
                                "(преместеното с мишката се губи).")):
@@ -3732,23 +4081,19 @@ def render_floor_tab(df_calc, current):
         store.pop("auto_key", None)
         store["reset"] += 1
         store.pop("pdf", None)
+        st.session_state.pop("floor_pdf_all", None)
         save_floor_positions(store, pieces, drawing)   # запазените места се махат
         st.rerun(scope="fragment")
-    with col_lang:
-        floor_lang = doc_language_select("doc_lang_floor")
-    if col_pdf.button(t("📄 Генерирай 3D PDF"), type="primary", key="make_floor_pdf", use_container_width=True):
+    # езикът - от полето най-долу в таба (стойността му е известна още преди да се покаже)
+    floor_lang = st.session_state.get("doc_lang_floor", next(iter(DOC_LANGUAGES)))
+    if col_pdf.button(t("📄 Генерирай 3D PDF на този чертеж"), type="primary", key=f"make_floor_pdf_{fkey}",
+                      use_container_width=True, disabled=not pieces):
         with st.spinner(t("Чертане на 3D плана...")), document_language(floor_lang):
-            doc_pieces = floor_pieces(part)  # имената - на езика на документа
-            info = {"project": current["name"], "client": current["client"] or dt("Няма посочен клиент"),
-                    "drawing": drawing,
-                    "date": current["date"].strftime("%d.%m.%Y") if hasattr(current["date"], "strftime") else ""}
-            background = None
-            if bg and st.session_state.get(f"floor_bg_pdf_{fkey}", True):
-                background = {"image": Image.open(io.BytesIO(bg["jpeg"])), "cm_per_px": bg["cm_per_px"]}
-            store["pdf"] = generate_floor_pdf(doc_pieces, store["positions"], info, background)
+            store["pdf"] = floor_pdf(drawing, part, current, store, fkey)   # имената - на езика на документа
     if store.get("pdf"):
-        st.download_button(t("📥 Изтегли 3D плана (PDF)"), data=store["pdf"],
-                           file_name="Teko_3D_Plan.pdf", mime="application/pdf", use_container_width=True)
+        st.download_button(t("📥 Изтегли 3D плана на чертежа (PDF)"), data=store["pdf"],
+                           file_name=f"Teko_3D_Plan{file_suffix(drawing)}.pdf", mime="application/pdf",
+                           use_container_width=True, key=f"download_floor_pdf_{fkey}")
 
 
 # === Корекции и въпроси с AI (потребителят, 30.11.2026): разговор с Gemini Flash под 3D плана ===
@@ -3843,6 +4188,7 @@ def ai_apply(entry):
         st.session_state.setdefault("ai_undo_takt", {})[pid] = old
         save_takt(new)
     st.session_state.pop("excel_bytes", None)
+    st.session_state.pop("floor_pdf_all", None)
     entry["status"] = "applied"
     st.rerun()
 
@@ -3861,6 +4207,7 @@ def ai_undo(scope="table"):
     if old_takt is not None:
         save_takt(old_takt)
     st.session_state.pop("excel_bytes", None)
+    st.session_state.pop("floor_pdf_all", None)
     ai_messages(scope).append({"role": "ai", "text": t("↩ Последната приета промяна е върната.")})
     st.rerun()
 
@@ -4040,6 +4387,313 @@ def render_takt_tab(df_calc):
     render_ai_chat(df_calc, scope="takt")
 
 
+# === „🪵 Без малки панели“ (потребителят, 14.12.2026; логиката - в wood_ends.py) ===
+# Вариант на реденето с дъски на свободните краища (колоните - от по-тесните страни) вместо малките панели, които в
+# склада бързо свършват. Отделно от другите табове: таблицата, сметките, офертата и складът там остават по алгоритъма.
+WOOD_ROD_CODES = (wood_ends.WOOD_ROD_CODE, wood_ends.WOOD_NUT_CODE)
+
+def stored_wood():
+    """Настройките на „Без малки панели“ на отворения проект: {"avoid", "max_cm", "rod_kn", "rods", "skip"}."""
+    project = projects_store.get_project(st.session_state.get("projects", {}),
+                                         st.session_state.get("current_project"))
+    return {**wood_ends.DEFAULT_SETTINGS, **((project or {}).get("wood") or {})}
+
+def save_wood(settings):
+    """Записва настройките с проекта; готовите файлове на таба - наново."""
+    pid = st.session_state.get("current_project")
+    if pid in st.session_state.get("projects", {}):
+        projects_store.save_project(st.session_state["projects"], pid, wood=settings)
+    for key in ("wood_pdf", "wood_excel", "wood_offer"):
+        st.session_state.pop(key, None)
+
+def wood_row_id(elem_type, row):
+    """Редът в таблицата за отметката „С дъски“ - типът, името и размерите (без броя)."""
+    sizes = ("l1_cm", "l2_cm", "l3_cm", "thickness_cm", "thickness1_cm", "thickness2_cm", "thickness3_cm",
+             "height_cm")
+    return "|".join([elem_type, str(row.get("name", "")).strip()]
+                    + [f"{_row_float(row, c, 0):g}" for c in sizes]
+                    + [str(int(_closed_end(row, c))) for c in CLOSED_END_COLUMNS])
+
+def wood_rows(df_calc, settings):
+    """
+    Всеки ред на таблицата: сметката по алгоритъма (както в табове 2-6) и с дъски. Обединените елементи и редовете
+    без избягвани панели остават. Кешира се по таблицата и настройките.
+    """
+    signature = (df_calc.to_json(), json.dumps(settings, sort_keys=True, default=str),
+                 repr(st.session_state.get("stock_plan_signature")), repr(st.session_state.get("group_plan_signature")))
+    cached = st.session_state.get("wood_cache")
+    if cached and cached[0] == signature:
+        return cached[1]
+    avoid = [c for c in settings["avoid"] if c in wood_ends.AVOID_CHOICES]
+    skip = set(settings.get("skip") or [])
+    rows = []
+    for group, items in calc_units(df_calc):
+        for idx, row in items:
+            elem_type = str(row.get("type", "wall"))
+            try:
+                base = element_layout(elem_type, row)
+            except Exception:
+                base = None
+            if base is None:
+                continue
+            cnt = int(_row_float(row, "count", 1))
+            bom_alg = {**get_element_teko_panels(elem_type, row), **get_element_accessories(elem_type, row)}
+            item = {"idx": idx, "row": row, "type": elem_type, "group": group, "count": cnt,
+                    "id": wood_row_id(elem_type, row), "label": format_element_label(elem_type, row.get("name", "")),
+                    "base": base, "bom_alg": bom_alg, "layout": base, "bom": bom_alg, "wood": None, "reason": "",
+                    "area_alg": wood_ends.panel_area_m2(base) * cnt}
+            if group:
+                item["reason"] = "обединен елемент - не се променя"
+            else:
+                try:
+                    alg = row_to_layout(elem_type, row)
+                    wood, reason = wood_ends.wood_variant(alg, avoid, settings["max_cm"], settings["rod_kn"])
+                except Exception as exc:   # noqa: BLE001 - грешни размери: елементът остава
+                    wood, reason = None, str(exc)
+                item["reason"] = reason
+                item["candidate"] = wood
+                if wood is not None:   # за 1 бр., само изправените редове (както избира wood_ends)
+                    item["av_before"] = wood_ends.avoided_count(alg, avoid)
+                    item["av_after"] = wood_ends.avoided_count(wood, avoid)
+                if wood is not None and item["id"] not in skip:
+                    one = {**count_panels(wood), **wood_ends.wood_accessories(wood, settings["rod_kn"])}
+                    item.update(layout=wood, wood=wood, bom={code: qty * cnt for code, qty in one.items()})
+            item["area"] = wood_ends.panel_area_m2(item["layout"]) * cnt
+            rows.append(item)
+    st.session_state["wood_cache"] = (signature, rows)
+    return rows
+
+def wood_bom(rows, key="bom", rods=True):
+    """Сборът на сметките на редовете; без шпилките зад дъските, когато отметката е махната."""
+    total = {}
+    for item in rows:
+        for code, qty in item[key].items():
+            if rods or code not in WOOD_ROD_CODES:
+                total[code] = total.get(code, 0) + qty
+    return total
+
+def wood_ends_text(wood, unit="см"):
+    """„10 / 10 см“ - дъските на краищата."""
+    return " / ".join(ui_num(v) for v in wood["wood"]["ends"].values()) + f" {t(unit)}"
+
+def wood_drawing_elements(df_calc, rows, rods):
+    """Елементите за PDF и Excel (build_drawing_elements) - с дъските там, където е избрано."""
+    elements = build_drawing_elements(df_calc)
+    for elem, item in zip(elements, rows):
+        if item["wood"] is not None:
+            elem["layout"] = item["wood"]
+        elem["bom"] = {code: qty for code, qty in item["bom"].items() if rods or code not in WOOD_ROD_CODES}
+    return elements
+
+def wood_offer_rows(rows, price):
+    """Редовете на Word офертата: размерите (с дъските на краищата) и площта по панелите."""
+    result, groups = [], {}
+    for item in rows:
+        dim_str, _area = element_dims_and_area(item["type"], item["row"])
+        if item["wood"] is not None:
+            ends = " / ".join(dt_num(v) for v in item["wood"]["wood"]["ends"].values())
+            dim_str += f", {dt('дъски')} {ends} {dt('см')}"
+        if item["group"]:
+            if item["group"] in groups:
+                g = groups[item["group"]]
+                g["Размери"] += f"; {item['label']}: {dim_str}"
+                g["Площ (m²)"] += item["area"]
+                g["Обща сума (€)"] = g["Площ (m²)"] * price
+                continue
+            groups[item["group"]] = g = {"Елемент": group_label(item["group"]),
+                                         "Размери": f"{item['label']}: {dim_str}", "Брой": 1,
+                                         "Площ (m²)": item["area"], "Обща сума (€)": item["area"] * price}
+            result.append(g)
+            continue
+        result.append({"Елемент": item["label"], "Размери": dim_str, "Брой": item["count"],
+                       "Площ (m²)": item["area"], "Обща сума (€)": item["area"] * price})
+    return result
+
+def render_wood_rods(rows, settings):
+    """Сгънато поле: шпилките зад дъските по нивата на всеки край - натискът и броят."""
+    lines = []
+    for item in rows:
+        wood = item["wood"]
+        if wood is None:
+            continue
+        for key, wood_cm in wood["wood"]["ends"].items():
+            width = wood["wood"]["widths"][key]
+            levels = wood_ends.end_rods(wood, width, settings["rod_kn"])
+            lines.append({t("Елемент"): item["label"],
+                          t("Край"): key,
+                          t("Ширина на челото (см)"): ui_num(width),
+                          t("Дъски (см)"): ui_num(wood_cm),
+                          t("По нивата: височина - сила - брой"): "; ".join(
+                              f"{ui_num(y)} {t('см')}: {f:.1f} kN → {n}" for y, f, n in levels),
+                          t("На край (бр.)"): sum(n for _y, _f, n in levels),
+                          t("Брой елементи"): item["count"]})
+    with st.expander(t("🔩 Шпилки зад дъските - изчисление"), expanded=False):
+        st.caption(t("Натискът на прясния бетон: 25 kN/m³ x дълбочината, най-много 60 kN/m². Всяко ниво на ригелите "
+                     "поема лентата до средата между съседните нива; брой = сила / товара на една шпилка TR 12 "
+                     "({kn} kN), нагоре. Това е оценка, не данни на TEKO - проверка от конструктор.",
+                     kn=ui_num(settings["rod_kn"])))
+        if lines:
+            st.dataframe(pd.DataFrame(lines), hide_index=True, use_container_width=True)
+        else:
+            st.info(t("Няма елементи с дъски."))
+
+@st.fragment
+def render_wood_tab(df_calc, current):
+    st.header(t("8. Без малки панели"))
+    st.caption(t("Вариант на реденето с дървени дъски (правят се на обекта) на свободните краища на стените и на "
+                 "колоните от по-тесните страни, вместо малките панели, които в склада бързо свършват. Панелите на "
+                 "двете лица продължават отвъд бетона, шпилките минават зад дъските. Таблицата, сметките, офертата и "
+                 "складът в другите табове не се сменят - файловете на варианта са тук."))
+    st.info(t("ℹ️ Редовете легнали (по височина) не се променят. Дъските само се рисуват - не влизат в сметката и "
+              "офертата; площта е по панелите. Корекциите на бройките и тактовете не важат тук."))
+    if df_calc.empty:
+        st.info(t("ℹ️ Въведете елементи в Таб 1 и натиснете 'Запази и Изчисли'."))
+        return
+    settings = stored_wood()
+    with st.spinner(t("Изчисляване на варианта с дъски...")):
+        rows = wood_rows(df_calc, settings)
+
+    with st.form("wood_settings_form", border=False):
+        st.markdown(t("**Панели, които да се избягват** (дъските се слагат само ако ги махат):"))
+        chosen = []
+        for height in (150, 120):
+            cols = st.columns(4)
+            for col, width in zip(cols, (35, 30, 25, 20)):
+                code = f"TK {height}/{width}"
+                if col.checkbox(code, value=code in settings["avoid"], key=f"wood_avoid_{height}_{width}"):
+                    chosen.append(code)
+        col_max, col_kn, _col_free = st.columns([1, 1, 2], vertical_alignment="bottom")
+        max_cm = col_max.number_input(t("Дъски на край - до (см)"), min_value=wood_ends.WOOD_MIN_CM,
+                                      max_value=wood_ends.WOOD_MAX_CM, step=wood_ends.WOOD_STEP_CM,
+                                      value=float(settings["max_cm"]), key="wood_max_cm")
+        rod_kn = col_kn.number_input(t("Допустим товар на шпилка TR 12 (kN)"), min_value=1.0, max_value=100.0,
+                                     step=0.5, value=float(settings["rod_kn"]), key="wood_rod_kn",
+                                     help=t("Оценка - не данни на TEKO. От нея зависи броят на шпилките зад "
+                                            "дъските."))
+        st.markdown(t("**Елементи** - махнете отметката, за да остане елементът по алгоритъма:"))
+        table = []
+        for item in rows:
+            cand = item.get("candidate")
+            if cand is not None:
+                now = t("избягвани панели {a} → {b} бр.; дъски {w}", a=item["av_before"], b=item["av_after"],
+                        w=wood_ends_text(cand))
+            else:
+                now = t(item["reason"]) if item["reason"] else ""
+            table.append({"id": item["id"], t("С дъски"): cand is not None and item["id"] not in set(settings["skip"]),
+                          t("Елемент"): item["label"], t("Брой"): item["count"],
+                          t("Вариант с дъски (за 1 бр.)"): now})
+        edit_df = pd.DataFrame(table).drop_duplicates(subset="id")
+        edited = st.data_editor(edit_df, hide_index=True, use_container_width=True, key="wood_elements_editor",
+                                column_order=[t("С дъски"), t("Елемент"), t("Брой"), t("Вариант с дъски (за 1 бр.)")],
+                                disabled=[t("Елемент"), t("Брой"), t("Вариант с дъски (за 1 бр.)")],
+                                column_config={t("С дъски"): st.column_config.CheckboxColumn(t("С дъски"))})
+        if st.form_submit_button(t("💾 Запази и изчисли"), type="primary"):
+            possible = {item["id"] for item in rows if item.get("candidate") is not None}
+            skip = [r["id"] for _, r in edited.iterrows() if r["id"] in possible and not bool(r[t("С дъски")])]
+            save_wood({**settings, "avoid": chosen, "max_cm": float(max_cm), "rod_kn": float(rod_kn),
+                       "skip": skip})
+            st.rerun()
+
+    # шпилките зад дъските - отделна отметка извън формата, важи веднага (потребителят, 14.12.2026)
+    st.checkbox(t("🔩 Шпилките зад дъските - в офертата, КСС и PDF"), value=bool(settings["rods"]), key="wood_rods",
+                on_change=lambda: save_wood({**stored_wood(), "rods": bool(st.session_state["wood_rods"])}),
+                help=t("Без отметка шпилките и гайките зад дъските не влизат във файловете (на екрана остават, "
+                       "отделен ред)."))
+    settings = stored_wood()
+
+    # --- Сравнение ---
+    bom_alg = wood_bom(rows, "bom_alg")
+    bom_wood = wood_bom(rows, "bom")
+    area_alg = sum(item["area_alg"] for item in rows)
+    area_wood = sum(item["area"] for item in rows)
+    used = sum(1 for item in rows if item["wood"] is not None)
+    avoid = set(settings["avoid"])
+    av_alg = sum(q for c, q in bom_alg.items() if c in avoid)
+    av_wood = sum(q for c, q in bom_wood.items() if c in avoid)
+    c1, c2, c3 = st.columns(3)
+    c1.metric(t("Елементи с дъски"), f"{used} / {len(rows)}")
+    c2.metric(t("Избягвани панели"), f"{av_wood} {t('бр.')}", f"{av_wood - av_alg:+d} {t('бр.')}", delta_color="inverse")
+    c3.metric(t("Кофражна площ"), f"{area_wood:.2f} m²", f"{area_wood - area_alg:+.2f} m²", delta_color="off")
+    if av_wood:
+        st.caption(t("Остават избягвани панели там, където няма свободен край (до ъгъл, срещу реброто на Т-стена) "
+                     "или в редовете легнали."))
+
+    st.subheader(t("📦 Сравнение: по алгоритъма и с дъски"))
+    available, _listed = stock_available()
+    order = [c for c in bom_item_codes(True) + bom_item_codes(False) if c in bom_alg or c in bom_wood]
+    order += sorted(c for c in set(bom_alg) | set(bom_wood) if c not in order)
+    need_by_key = {}
+    for code, qty in bom_wood.items():
+        if settings["rods"] or code not in WOOD_ROD_CODES:
+            need_by_key[stock_key(code)] = need_by_key.get(stock_key(code), 0) + qty
+    comp = []
+    for code in order:
+        a, w = int(bom_alg.get(code, 0)), int(bom_wood.get(code, 0))
+        key = stock_key(code)
+        label = t_item(code)
+        if code in WOOD_ROD_CODES and not settings["rods"]:
+            label += " " + t("(не е във файловете)")
+        comp.append({t("Артикул"): label, t("По алгоритъма"): a, t("С дъски"): w, t("Разлика"): w - a,
+                     t("Наличност в склада"): available.get(key),
+                     t("Остават (с дъски)"): (available[key] - need_by_key.get(key, 0)) if key in available else None})
+    comp_df = pd.DataFrame(comp)
+    st.dataframe(comp_df.style.format({t("Наличност в склада"): "{:g}", t("Остават (с дъски)"): "{:g}"}, na_rep="")
+                 .map(lambda v: "color: #C00000; font-weight: bold" if isinstance(v, (int, float)) and v == v
+                      and v < 0 else "", subset=[t("Остават (с дъски)")]),
+                 hide_index=True, use_container_width=True)
+    st.caption(t("„Остават“ - наличността минус нужното за целия проект с дъски (шпилките - заедно с другите "
+                 "TR 12); празна наличност не се проверява."))
+    render_wood_rods(rows, settings)
+
+    # --- Файлове ---
+    st.divider()
+    st.subheader(t("📄 Файлове - вариант с дъски"))
+    lang_code = doc_language_select("doc_lang_wood", on_change=lambda: [st.session_state.pop(k, None) for k in
+                                                                         ("wood_pdf", "wood_excel", "wood_offer")])
+    col_type, col_price = st.columns(2)
+    offer_type = col_type.selectbox(t("Тип на офертата:"),
+                                    ["Наем на кофраж (€/m² за месец)", "Покупка на нов кофраж (€/m²)"],
+                                    format_func=t, key="wood_offer_type")
+    price = col_price.number_input(t("Цена на m² (€):"), min_value=0.0, step=0.5, key="wood_offer_price",
+                                   value=18.0 if "наем" in offer_type.lower() else 125.0)
+    b1, b2, b3 = st.columns(3)
+    rods_in = bool(settings["rods"])
+    if b1.button(t("📄 PDF чертежи (с дъски)"), key="wood_make_pdf", use_container_width=True):
+        with st.spinner(t("Генериране на векторни чертежи и PDF документ...")), document_language(lang_code):
+            elements = wood_drawing_elements(df_calc, rows, rods_in)
+            total = {}
+            for elem in elements:
+                for code, qty in elem["bom"].items():
+                    total[code] = total.get(code, 0) + qty
+            st.session_state["wood_pdf"] = generate_pdf_drawings(
+                elements, total, {"project": f"{current['name']} - {dt('дъски')}", "client": current["client"]}
+            ).getvalue()
+    if b2.button(t("📊 Excel КСС и чертежи (с дъски)"), key="wood_make_excel", use_container_width=True):
+        with st.spinner(t("Генериране на Excel...")), document_language(lang_code):
+            st.session_state["wood_excel"] = generate_excel(wood_drawing_elements(df_calc, rows, rods_in),
+                                                            kss_stock(), kss_prices()).getvalue()
+    if b3.button(t("📄 Word оферта (с дъски)"), key="wood_make_offer", use_container_width=True):
+        with document_language(lang_code):
+            offer_rows = wood_offer_rows(rows, price)
+            total_a = sum(r["Площ (m²)"] for r in offer_rows)
+            subtotal = total_a * price
+            st.session_state["wood_offer"] = generate_word_offer(
+                current["client"] or "", current["name"], current["date"], offer_type, price, offer_rows,
+                total_a, subtotal, subtotal * 0.20, subtotal * 1.20).getvalue()
+    d1, d2, d3 = st.columns(3)
+    if st.session_state.get("wood_pdf"):
+        d1.download_button(t("📥 Изтегли PDF (с дъски)"), st.session_state["wood_pdf"], key="wood_dl_pdf",
+                           file_name="Teko_Drawings_Wood_Ends.pdf", mime="application/pdf", use_container_width=True)
+    if st.session_state.get("wood_excel"):
+        d2.download_button(t("📥 Изтегли Excel (с дъски)"), st.session_state["wood_excel"], key="wood_dl_excel",
+                           file_name="Teko_KSS_Wood_Ends.xlsx", use_container_width=True,
+                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    if st.session_state.get("wood_offer"):
+        d3.download_button(t("📥 Изтегли оферта (с дъски)"), st.session_state["wood_offer"], key="wood_dl_offer",
+                           file_name="Teko_Commercial_Offer_Wood_Ends.docx", use_container_width=True,
+                           mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+
+
 df_calc = fill_default_height(st.session_state["edited_df"],
                               st.session_state.get("std_height_cm", DEFAULT_HEIGHT_CM))
 update_stock_plan(df_calc)
@@ -4061,3 +4715,5 @@ with tab6:
     render_stock_tab(df_calc)
 with tab7:
     render_takt_tab(df_calc)
+with tab8:
+    render_wood_tab(df_calc, current)
