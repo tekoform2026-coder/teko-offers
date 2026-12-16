@@ -11,17 +11,18 @@ wood_ends.py
   - Дъските само се рисува - не влиза в сметката, площта е по панелите.
   - Ригели, вертикализатори, ръкохватки, ъгли - по сегашните правила върху новото разположение. Колона - 2
     вертикализатора (правилото за колона), шпилки през бетона - само на фугите между панелите.
-  - Шпилките зад дъските - отделен ред: на всяко ниво на ригелите толкова, колкото поемат натиска на бетона върху
-    челото (25 kN/m³, най-много 60 kN/m², една шпилка TR 12 - 10 kN, оценка - не данни на TEKO).
+  - Шпилките зад дъските - отделен ред: минават през панелите (през отвора в рамката, на ROD_EDGE_CM от края им -
+    панелите излизат отвъд дъските с толкова), като на схемата на TEKO (`reference/screenshots/47. Изглед
+    шпилкиpng.png`); по една на ниво - първата на 30 см, после през 30 см нагоре, а където е ригел - 10 см под
+    него (потребителят, 16.12.2026). Натискът на бетона върху челото (25 kN/m³, най-много 60 kN/m²) - само
+    проверка спрямо товара на една шпилка TR 12 (10 kN, оценка - не данни на TEKO), броят не зависи от него.
 
 Алгоритъмът за редене (teko_calculator.py) не се пипа - разположението е layout_element() с удължените страни.
 """
-import math
-
 from teko_calculator import count_panels, format_panel_code, is_compensator_row, layout_element
 from accessories_calculator import (PROP_CODE, _first_row_height, _row_at_height, calculate_corners,
                                     calculate_handles, calculate_push_pull_props, calculate_tie_rods,
-                                    calculate_walers, waler_heights_cm, waler_levels_cm)
+                                    calculate_walers, waler_heights_cm)
 
 # панелите, които дъските заменя (по ширина, в изправените редове 150 / 120); 60-ците не се избягват
 AVOID_CHOICES = [f"TK {h}/{w}" for h in (150, 120) for w in (35, 30, 25, 20)]
@@ -29,6 +30,10 @@ DEFAULT_AVOID = ["TK 150/20", "TK 120/20"]
 WOOD_MIN_CM = 5.0
 WOOD_MAX_CM = 30.0
 WOOD_STEP_CM = 2.5
+ROD_EDGE_CM = 5.0           # шпилката - през отвора в рамката на панела, на 5 см от края му (по схемата на TEKO)
+ROD_FIRST_CM = 30.0         # първата шпилка от долу (потребителят, 16.12.2026)
+ROD_STEP_CM = 30.0          # после през 30 см нагоре
+ROD_WALER_SKIP_CM = 10.0    # шпилка на нивото на ригел - 10 см под него
 ROD_LOAD_KN = 10.0          # допустим товар на една шпилка TR 12 зад дъските (оценка)
 CONCRETE_KN_M3 = 25.0       # хидростатичен натиск на прясния бетон
 PRESSURE_MAX_KN_M2 = 60.0   # границата при бетониране (потребителят, 14.12.2026)
@@ -64,8 +69,14 @@ def end_width(layout, key):
     return t
 
 
-def _build(layout, ext, opened):
-    """layout_element() със страните, удължени с дъските (ext - {край: см}), и отворените краища."""
+def _ext(wood):
+    """Колко излизат панелите отвъд бетона: дъските + до шпилката в края на панела."""
+    return {key: cm + ROD_EDGE_CM for key, cm in wood.items()}
+
+
+def _build(layout, wood, opened):
+    """layout_element() със страните, удължени с дъските и шпилката (wood - {край: см дъски}), и отворените краища."""
+    ext = _ext(wood)
     typ = layout["type"]
     d = layout["dims"]
     h = layout["height_cm"]
@@ -121,7 +132,7 @@ def _column(layout, avoid, max_cm):
     best = None
     for wood in _choices(max_cm):
         try:
-            cand = layout_element("wall", layout["height_cm"], length_cm=long_side + 2 * wood,
+            cand = layout_element("wall", layout["height_cm"], length_cm=long_side + 2 * (wood + ROD_EDGE_CM),
                                   thickness_cm=short_side, closed_end_1=False, closed_end_2=False)
         except Exception:   # noqa: BLE001 - неподходяща дължина
             continue
@@ -131,7 +142,7 @@ def _column(layout, avoid, max_cm):
     if best is None or best[0][0] >= base:
         return None
     _s, wood, cand = best
-    cand["wood"] = {"column": True, "ends": {"1": wood, "2": wood},
+    cand["wood"] = {"column": True, "ends": {"1": wood, "2": wood}, "ext": _ext({"1": wood, "2": wood}),
                     "widths": {"1": short_side, "2": short_side}, "orig": layout}
     return cand
 
@@ -156,7 +167,7 @@ def _straight_wall(layout, avoid, max_cm):
     if best is None or best[0][0] >= base:
         return None
     _s, ext, cand = best
-    cand["wood"] = {"column": False, "ends": ext, "widths": {k: end_width(layout, k) for k in ext}, "orig": layout}
+    cand["wood"] = {"column": False, "ends": ext, "ext": _ext(ext), "widths": {k: end_width(layout, k) for k in ext}, "orig": layout}
     return cand
 
 
@@ -186,7 +197,7 @@ def _walls(layout, avoid, max_cm):
             current = best[2]
     if not ext:
         return None
-    current["wood"] = {"column": False, "ends": ext, "widths": {k: end_width(layout, k) for k in ext},
+    current["wood"] = {"column": False, "ends": ext, "ext": _ext(ext), "widths": {k: end_width(layout, k) for k in ext},
                        "orig": layout}
     return current
 
@@ -215,7 +226,7 @@ def wood_variant(layout, avoid, max_cm=WOOD_MAX_CM, rod_kn=ROD_LOAD_KN):
     """
     Разположението с дъски за елемента (layout - по алгоритъма) или (None, причина).
     Връща (layout с ключ "wood", "") - wood: column, ends {край: см дъски}, widths {край: ширина на челото},
-    orig (разположението по алгоритъма), rod_kn (товарът на една шпилка - за броя им на чертежите).
+    orig (разположението по алгоритъма), rod_kn (товарът на една шпилка - за проверката на натиска).
     """
     typ = layout["type"]
     if typ not in WOOD_TYPES:
@@ -247,20 +258,30 @@ def _band_force(y0, y1, height_m, steps=200):
     return sum(pressure_kn_m2(height_m - (y0 + (i + 0.5) * dy)) for i in range(steps)) * dy
 
 
+def rod_levels_cm(height_cm, walers=()):
+    """
+    Височините на шпилките зад дъските: 30, 60, 90 ... см под горния ръб; на нивото на ригел (до 10 см от него) -
+    10 см под ригела; по-нисък елемент - средата.
+    """
+    h = float(height_cm or 0)
+    levels, y = [], ROD_FIRST_CM
+    while y < h:
+        clash = [w for w in walers if abs(y - w) < ROD_WALER_SKIP_CM]
+        levels.append(min(clash) - ROD_WALER_SKIP_CM if clash else y)
+        y += ROD_STEP_CM
+    return levels or [h / 2.0]
+
+
 def end_rods(layout, width_cm, rod_kn=None):
     """
-    Шпилките зад дъските на един край, по нивата на ригелите отдолу нагоре: [(височина cm, сила kN, брой)].
-    Всяко ниво поема лентата до средата между съседните нива; брой = сила / товара на една шпилка, нагоре.
+    Шпилките зад дъските на един край, отдолу нагоре: [(височина cm, сила kN, брой)] - по една на ниво
+    (rod_levels_cm). Силата - лентата до средата между съседните нива; само за проверка спрямо товара на шпилката.
     """
     h = float(layout["height_cm"])
-    levels = waler_levels_cm(h, _first_row_height(layout))
+    levels = rod_levels_cm(h, waler_heights_cm(h, 120 if _first_row_height(layout) == 120 else 150))
     bounds = [0.0] + [(a + b) / 2 for a, b in zip(levels, levels[1:])] + [h]
-    rod_kn = float(rod_kn or (layout.get("wood") or {}).get("rod_kn") or ROD_LOAD_KN)
-    result = []
-    for y, y0, y1 in zip(levels, bounds, bounds[1:]):
-        force = width_cm / 100.0 * _band_force(y0 / 100.0, y1 / 100.0, h / 100.0)
-        result.append((y, force, max(1, math.ceil(force / rod_kn - 1e-9))))
-    return result
+    return [(y, width_cm / 100.0 * _band_force(y0 / 100.0, y1 / 100.0, h / 100.0), 1)
+            for y, y0, y1 in zip(levels, bounds, bounds[1:])]
 
 
 def wood_rods(layout, rod_kn=None):
