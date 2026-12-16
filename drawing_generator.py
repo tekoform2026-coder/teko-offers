@@ -263,10 +263,12 @@ def _plan_geometry(layout):
 def wood_geometry(layout):
     """
     „🪵 Без малки панели“ (wood_ends.py, 14.12.2026): разположението е с удължените страни - (контурът на бетона без
-    дъските, [(x, y, w, h, см дъски, посока навън (ox, oy), край)] - мястото на дъските на всеки свободен край) в
-    координатите на _plan_geometry. Посоката навън е от бетона към края на панелите.
+    дъските, [(x, y, w, h, см дъски, посока навън (ox, oy), край)] - от бетона до края на панелите на всеки свободен
+    край: дъските и после шпилката през панелите (16.12.2026)) в координатите на _plan_geometry. Посоката навън е от
+    бетона към края на панелите.
     """
-    wood = layout["wood"]["ends"]
+    boards = layout["wood"]["ends"]
+    wood = layout["wood"].get("ext", boards)
     e = lambda key: wood.get(key, 0)   # noqa: E731
     d = layout["dims"]
     t = layout["thickness_cm"]
@@ -294,12 +296,21 @@ def wood_geometry(layout):
         poly = [[x0, sl], [p, sl], [p, y0], [p + ts, y0], [p + ts, s], [x1, s], [x1, s + t1], [x0, s + t1]]
         rects = [(x1, s, e("1"), t1, e("1"), (1, 0), "1"), (0, sl, e("2"), s + t1 - sl, e("2"), (-1, 0), "2"),
                  (p, 0, ts, e("3"), e("3"), (0, -1), "3")]
+    rects = [r[:4] + (boards.get(r[6], r[4]),) + r[5:] for r in rects]
     return poly, [r for r in rects if r[4] > 0]
+
+
+def wood_board_rect(rect):
+    """Само дъските на един край от wood_geometry (до бетона) - без мястото на шпилката в края на панелите."""
+    x, y, w, h, d, (ox, oy), _key = rect
+    if ox:
+        return (x, y, d, h) if ox > 0 else (x + w - d, y, d, h)
+    return (x, y, w, d) if oy > 0 else (x, y + h - d, w, d)
 
 
 # Челото с дъски, като на схемата (`reference/screenshots/teko-stop-end-wall-formwork-wooden-beams-boards.png`):
 # дъската B до бетона по цялата ширина, гредите A зад нея - по една до всеки панел, празно между тях; шпилката - зад
-# гредите, на края на панелите, с шайба и гайка отвън. Само на чертежа - размерите на гредите и дъската са условни.
+# гредите, през отворите на панелите (на ROD_EDGE_CM от края им - схемата на TEKO, 16.12.2026), с шайба и гайка отвън. Само на чертежа - размерите на гредите и дъската са условни.
 WOOD_BOARD_CM = 2.5            # дъската B (до бетона)
 WOOD_BEAM_SHARE = 0.3          # всяка греда A - до 30 % от ширината на челото
 WOOD_BEAM_MAX_CM = 10.0
@@ -339,7 +350,7 @@ def wood_parts(layout):
         parts.append(("beam",) + box(board, d, 0, beam))
         parts.append(("beam",) + box(board, d, width - beam, width))
         ext = T + TOP_WALER_T + 1.5          # отвъд панела и ригела
-        rc = d + ROD_D_CM / 2 + 0.1          # оста на шпилката - зад гредите, на края на панелите
+        rc = d + ROD_D_CM / 2 + 0.1          # оста на шпилката - зад гредите, през панелите
         parts.append(("rod",) + box(rc - ROD_D_CM / 2, rc + ROD_D_CM / 2, -ext - 4.5, width + ext + 4.5))
         for v0, v1 in ((-ext - 1.2, -ext), (width + ext, width + ext + 1.2)):
             parts.append(("plate",) + box(rc - 4, rc + 4, v0, v1))
@@ -1015,20 +1026,7 @@ def _front_view_buf(layout, faces, title=True):
                 curr_x += draw_w
             curr_y += h_val
 
-        # „🪵 Без малки панели“ - шпилките зад дъските в края на страната: шайба с гайка на всяко ниво (по 2 - една
-        # над друга); дъските са зад панелите и не се виждат
-        for edge, x in (("start", -ROD_D_CM / 2 - 0.1), ("end", side_len + ROD_D_CM / 2 + 0.1)):
-            key = (face.get("wood") or {}).get(edge)
-            if not key:
-                continue
-            from wood_ends import end_rods
-            for z, _force, n in end_rods(layout, layout["wood"]["widths"][key]):
-                for k in range(n):
-                    zc = z + (k - (n - 1) / 2) * 12
-                    ax.add_patch(patches.Circle((x, zc), 3.4, facecolor=ROD_PLATE_FILL, edgecolor=ROD_EDGE,
-                                                linewidth=0.6, zorder=6))
-                    ax.add_patch(patches.Circle((x, zc), 1.3, facecolor=ROD_FILL, edgecolor=ROD_EDGE,
-                                                linewidth=0.4, zorder=6.1))
+        # „🪵 Без малки панели“ - шпилките зад дъските не се рисуват в изгледа отпред (потребителят, 16.12.2026)
 
         dim_line_x = -24
         ax.plot([dim_line_x, dim_line_x], [0, h_cm], color='#333333', linewidth=0.8, zorder=3)
@@ -1156,6 +1154,25 @@ def generate_3d_axonometry_buf(layout, name="Елемент"):
                 boxes.append((x, y, 0, w, d_y, top, WOOD_FILL, WOOD_EDGE))
         rods = [p for p in parts if p[0] in ("rod", "plate", "nut")]   # по 5 на чело (шпилка, 2 шайби, 2 гайки)
         ends = wood_geometry(layout)[1]
+        solid = list(boxes)
+
+        def cut_rod(x, y, w, d_y, z0, dz):
+            """Шпилката минава през панелите - кутиите не бива да се пресичат: само парчетата извън тях."""
+            along_x = w > d_y
+            lo, hi = (x, x + w) if along_x else (y, y + d_y)
+            cuts = []
+            for bx, by, bz, bdx, bdy, bdz, *_ in solid:
+                if bz < z0 + dz and z0 < bz + bdz and bx < x + w and x < bx + bdx and by < y + d_y and y < by + bdy:
+                    cuts.append((bx, bx + bdx) if along_x else (by, by + bdy))
+            pieces, start = [], lo
+            for c0, c1 in sorted(cuts):
+                if c0 > start:
+                    pieces.append((start, min(c0, hi)))
+                start = max(start, c1)
+            if start < hi:
+                pieces.append((start, hi))
+            return [(a0, y, a1 - a0, d_y) if along_x else (x, a0, w, a1 - a0) for a0, a1 in pieces if a1 - a0 > 0.1]
+
         for i, (_x, _y, _w, _h, _d, _out, key) in enumerate(ends):
             levels = end_rods(layout, layout["wood"]["widths"][key])
             for kind, x, y, w, d_y in rods[i * 5:(i + 1) * 5]:
@@ -1163,8 +1180,10 @@ def generate_3d_axonometry_buf(layout, name="Елемент"):
                 for z, _force, n in levels:
                     for k in range(n):
                         zc = z + (k - (n - 1) / 2) * 12
-                        boxes.append((x, y, zc - size / 2, w, d_y, size,
-                                      ROD_FILL if kind == "rod" else ROD_PLATE_FILL, ROD_EDGE))
+                        pieces = cut_rod(x, y, w, d_y, zc - size / 2, size) if kind == "rod" else [(x, y, w, d_y)]
+                        for px, py, pw, pd in pieces:
+                            boxes.append((px, py, zc - size / 2, pw, pd, size,
+                                          ROD_FILL if kind == "rod" else ROD_PLATE_FILL, ROD_EDGE))
 
     def in_box(p, skip=None):
         for j, (bx, by, bz, dx, dy, dz, *_) in enumerate(boxes):
