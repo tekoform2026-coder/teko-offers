@@ -4524,13 +4524,16 @@ def render_wood_rods(rows, settings):
                           t("Ширина на челото (см)"): ui_num(width),
                           t("Дъски (см)"): ui_num(wood_cm),
                           t("По нивата: височина - сила - брой"): "; ".join(
-                              f"{ui_num(y)} {t('см')}: {f:.1f} kN → {n}" for y, f, n in levels),
+                              f"{ui_num(y)} {t('см')}: {f:.1f} kN{' ⚠️' if f > settings['rod_kn'] else ''} → {n}"
+                              for y, f, n in levels),
                           t("На край (бр.)"): sum(n for _y, _f, n in levels),
                           t("Брой елементи"): item["count"]})
     with st.expander(t("🔩 Шпилки зад дъските - изчисление"), expanded=False):
-        st.caption(t("Натискът на прясния бетон: 25 kN/m³ x дълбочината, най-много 60 kN/m². Всяко ниво на ригелите "
-                     "поема лентата до средата между съседните нива; брой = сила / товара на една шпилка TR 12 "
-                     "({kn} kN), нагоре. Това е оценка, не данни на TEKO - проверка от конструктор.",
+        st.caption(t("Шпилките минават през панелите, на 5 см от края им (като на схемата на TEKO), по една на ниво: "
+                     "първата на 30 см, после през 30 см нагоре, а където е ригел - 10 см под него. Натискът на "
+                     "прясния бетон (25 kN/m³ x дълбочината, най-много 60 kN/m²) върху лентата до средата между "
+                     "съседните нива - само проверка: ⚠️ - над товара на една шпилка TR 12 ({kn} kN). Това е оценка, "
+                     "не данни на TEKO - проверка от конструктор.",
                      kn=ui_num(settings["rod_kn"])))
         if lines:
             st.dataframe(pd.DataFrame(lines), hide_index=True, use_container_width=True)
@@ -4568,8 +4571,8 @@ def render_wood_tab(df_calc, current):
                                       value=float(settings["max_cm"]), key="wood_max_cm")
         rod_kn = col_kn.number_input(t("Допустим товар на шпилка TR 12 (kN)"), min_value=1.0, max_value=100.0,
                                      step=0.5, value=float(settings["rod_kn"]), key="wood_rod_kn",
-                                     help=t("Оценка - не данни на TEKO. От нея зависи броят на шпилките зад "
-                                            "дъските."))
+                                     help=t("Оценка - не данни на TEKO. Само за проверка на натиска - шпилките "
+                                            "зад дъските са през 30 см."))
         st.markdown(t("**Елементи** - махнете отметката, за да остане елементът по алгоритъма:"))
         table = []
         for item in rows:
