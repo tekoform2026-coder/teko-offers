@@ -17,7 +17,7 @@ from openpyxl.formatting.rule import CellIsRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from drawing_generator import PANEL_T, _face_strips, _plan_geometry, wood_geometry
+from drawing_generator import PANEL_T, _face_strips, _plan_geometry, wood_board_rect, wood_geometry
 from teko_calculator import (format_panel_code, is_compensator_row, thickness_label, t_wall_offset_label, shaft_inside_label,
                              face_row_pieces, panel_height_cm)
 from weights_db import WEIGHTS_DB
@@ -391,7 +391,7 @@ def _top_view(sheet, layout, top_row):
             if _point_in_poly(cx, cy, cpoly):
                 sheet.fill(r, c, FILL_CONCRETE)
     # „🪵 Без малки панели“ (14.12.2026) - дъските на свободните краища, само на чертежа
-    for x, y, w, h, *_rest in (wood_geometry(layout)[1] if layout.get("wood") else []):
+    for x, y, w, h in (map(wood_board_rect, wood_geometry(layout)[1]) if layout.get("wood") else []):
         for r in range(row_of(y + h), max(row_of(y), row_of(y + h) + 1)):
             for c in range(col_of(x), max(col_of(x + w), col_of(x) + 1)):
                 sheet.fill(r, c, FILL_BOARD)
