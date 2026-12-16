@@ -910,8 +910,8 @@ EN = {
         "**Panels to avoid** (boards is used only if it removes them):",
     "Дъски на край - до (см)": "Boards per end - up to (cm)",
     "Допустим товар на шпилка TR 12 (kN)": "Allowed load of a TR 12 tie rod (kN)",
-    "Оценка - не данни на TEKO. От нея зависи броят на шпилките зад дъските.":
-        "An estimate - not TEKO data. The number of tie rods behind the boards depends on it.",
+    "Оценка - не данни на TEKO. Само за проверка на натиска - шпилките зад дъските са през 30 см.":
+        "An estimate - not TEKO data. Only to check the pressure - the tie rods behind the boards are every 30 cm.",
     "🔩 Шпилките зад дъските - в офертата, КСС и PDF": "🔩 Tie rods behind the boards - in the offer, BoQ and PDF",
     "Без отметка шпилките и гайките зад дъските не влизат във файловете (на екрана остават, отделен ред).":
         "Unticked, the tie rods and nuts behind the boards are not in the files (on screen they stay, a separate "
@@ -945,11 +945,14 @@ EN = {
         "\"Remaining\" - the stock minus the need of the whole project with timber (the tie rods - together with the "
         "other TR 12); empty stock is not checked.",
     "🔩 Шпилки зад дъските - изчисление": "🔩 Tie rods behind the timber - calculation",
-    "Натискът на прясния бетон: 25 kN/m³ x дълбочината, най-много 60 kN/m². Всяко ниво на ригелите поема лентата "
-    "до средата между съседните нива; брой = сила / товара на една шпилка TR 12 ({kn} kN), нагоре. Това е оценка, "
-    "не данни на TEKO - проверка от конструктор.":
-        "Fresh concrete pressure: 25 kN/m³ x depth, at most 60 kN/m². Each waling level takes the band up to the "
-        "middle between the neighbouring levels; number = force / load of one TR 12 tie rod ({kn} kN), rounded up. "
+    "Шпилките минават през панелите, на 5 см от края им (като на схемата на TEKO), по една на ниво: първата на "
+    "30 см, после през 30 см нагоре, а където е ригел - 10 см под него. Натискът на прясния бетон (25 kN/m³ x "
+    "дълбочината, най-много 60 kN/m²) върху лентата до средата между съседните нива - само проверка: ⚠️ - над "
+    "товара на една шпилка TR 12 ({kn} kN). Това е оценка, не данни на TEKO - проверка от конструктор.":
+        "The tie rods pass through the panels, 5 cm from their end (as in the TEKO diagram), one per level: the first "
+        "at 30 cm, then every 30 cm upwards, and where there is a waling - 10 cm below it. Fresh concrete pressure "
+        "(25 kN/m³ x depth, at most 60 kN/m²) on the band up to the middle between the neighbouring levels - only a "
+        "check: ⚠️ - above the load of one TR 12 tie rod ({kn} kN). "
         "This is an estimate, not TEKO data - to be checked by a structural engineer.",
     "Край": "End",
     "см": "cm",
