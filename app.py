@@ -20,6 +20,7 @@ from gemini_agent2 import analyze_blueprint, partial_answer
 import ai_chat
 import takt as takt_mod
 import wood_ends
+import manual_panels
 from drawing_generator import (generate_pdf_drawings, generate_top_view_buf, generate_front_view_buf,
                                group_front_bufs)
 from excel_export import (KSS_ITEMS, generate_excel, stock_to_excel, stock_from_excel,
@@ -27,7 +28,7 @@ from excel_export import (KSS_ITEMS, generate_excel, stock_to_excel, stock_from_
 import projects_store
 from accessories_calculator import calculate_accessories
 from teko_calculator import (solve_height_cm, layout_element, count_panels, is_compensator_row, thickness_label,
-                             panel_height_cm,
+                             panel_height_cm, format_panel_code, PANEL_ROW_15,
                              t_wall_offset_label, shaft_inside_label)
 from stock_layout import plan_project
 from weights_db import get_item_weight
@@ -636,13 +637,43 @@ def row_layout_key(elem_type, row):
 def element_layout(elem_type, row):
     """
     Разположението на реда: част на обединен елемент - общото редене на частите (update_group_plan); при „Редене
-    според складовата наличност“ - от плана (stock_layout.py), иначе - алгоритъмът (row_to_layout).
+    според складовата наличност“ - от плана (stock_layout.py), иначе - алгоритъмът (row_to_layout); отгоре -
+    ръчната корекция на панелите от раздел 2 (не за обединените елементи).
     """
     if group_of(row):
         grouped = st.session_state.get("group_plan", {}).get(group_layout_key(elem_type, row))
         if grouped:
             return grouped
-    return base_layout(elem_type, row)
+        return base_layout(elem_type, row)
+    layout = base_layout(elem_type, row)
+    swaps, edits = manual_rules(elem_type, row)
+    if layout is None or not (swaps or edits):
+        return layout
+    return manual_panels.apply_all(layout, swaps, edits)[0]
+
+# Ръчна корекция на панелите (раздел 2, потребителят 22.12.2026; логиката - в manual_panels.py): върху реденето по
+# склада (с отметката) или по алгоритъма - замени с готови решения (за елемента или целия проект) и в „Разширено“
+# ширините по сегменти. Пази се с проекта: project["panels"] = {"swaps": [...], "edits": {ключ: [...]}}; ключът -
+# размерите (row_layout_key), еднаквите редове имат една корекция; сменени размери - корекцията се маха.
+def stored_panels():
+    """Ръчната корекция на панелите на отворения проект: {"swaps": [...], "edits": {ключ на елемента: [...]}}."""
+    project = projects_store.get_project(st.session_state.get("projects", {}),
+                                         st.session_state.get("current_project"))
+    return manual_panels.normalize((project or {}).get("panels"))
+
+def manual_key(elem_type, row):
+    """Ключът на елемента за ръчната корекция - размерите (както row_layout_key), като текст."""
+    return json.dumps(row_layout_key(elem_type, row), ensure_ascii=False)
+
+def manual_rules(elem_type, row):
+    """Ръчната корекция на реда: (замените - за проекта, после за елемента; ширините по сегменти); обединените - без."""
+    if group_of(row):
+        return [], []
+    panels = stored_panels()
+    key = manual_key(elem_type, row)
+    swaps = ([s for s in panels["swaps"] if s.get("scope") == "*"]
+             + [s for s in panels["swaps"] if s.get("scope") == key])
+    return swaps, panels["edits"].get(key) or []
 
 def base_layout(elem_type, row):
     """Разположението на реда без общото редене на обединен елемент (склад или алгоритъм)."""
@@ -724,9 +755,9 @@ def get_element_teko_panels(elem_type, row):
         return {}
     return count_panels(layout, cnt)
 
-def get_element_accessories(elem_type, row):
+def get_element_accessories(elem_type, row, layout=None):
     cnt = int(_row_float(row, "count", 1))
-    layout = element_layout(elem_type, row)
+    layout = layout or element_layout(elem_type, row)
     if layout is None:
         return {}
 
@@ -1002,7 +1033,8 @@ def update_stock_plan(df_calc):
     """
     on = bool(st.session_state.get("stock_layout_on")) and not df_calc.empty
     stock_df = st.session_state.get("stock_df")
-    signature = (df_calc.to_json(), None if stock_df is None else stock_df.to_json()) if on else None
+    mirror = not st.session_state.get("stock_no_mirror")
+    signature = (df_calc.to_json(), None if stock_df is None else stock_df.to_json(), mirror) if on else None
     if st.session_state.get("stock_plan_signature", None) == signature and "stock_plan" in st.session_state:
         return
     st.session_state.pop("excel_bytes", None)  # старият Excel е с другото разположение
@@ -1027,20 +1059,22 @@ def update_stock_plan(df_calc):
             index[key] = len(elements)
             elements.append([key, layout, cnt])
     available, _ = stock_available()
-    st.session_state["stock_plan"] = plan_project([tuple(e) for e in elements], available, stock_key)
+    st.session_state["stock_plan"] = plan_project([tuple(e) for e in elements], available, stock_key, mirror)
     st.session_state["stock_plan_signature"] = signature
 
 def stock_plan_signature(elem_type, row):
-    """Разположението на реда според склада (или обединения елемент) като текст - за кеша на прегледа; без промяна -
-    празно."""
+    """Разположението на реда според склада (или обединения елемент) и ръчната корекция като текст - за кеша на
+    прегледа; без промяна - празно."""
     if group_of(row) and st.session_state.get("group_plan", {}).get(group_layout_key(elem_type, row)):
         layout = element_layout(elem_type, row)
         return repr(([f["name"] for f in layout["faces"]], [f["rows"] for f in layout["faces"]]))
+    rules = manual_rules(elem_type, row)
+    manual = json.dumps(rules, ensure_ascii=False) if any(rules) else ""
     planned = st.session_state.get("stock_plan", {}).get(row_layout_key(elem_type, row))
     if not planned or not (planned["replaced"] or planned["levels_changed"]):
-        return ""
+        return manual
     layout = planned["layout"]
-    return repr((layout["height_levels"], [face["rows"] for face in layout["faces"]]))
+    return repr((layout["height_levels"], [face["rows"] for face in layout["faces"]])) + manual
 
 def show_stock_layout_notes(df_calc):
     """Какво е сменено при „Редене според складовата наличност“ (табове 1 и 3)."""
@@ -1054,7 +1088,7 @@ def show_stock_layout_notes(df_calc):
     for _, row in df_calc.iterrows():
         elem_type = str(row.get("type", "wall"))
         names.setdefault(row_layout_key(elem_type, row), []).append(format_element_label(elem_type, row.get("name", "")))
-    lines = []
+    lines, short_lines = [], []
     for key, result in plan.items():
         label = ", ".join(names.get(key, []))
         if result["levels_changed"]:
@@ -1066,8 +1100,24 @@ def show_stock_layout_notes(df_calc):
             moved[item] = moved.get(item, 0) + qty
         for (old, new), qty in moved.items():
             lines.append(t("- **{e}**: {old} → {new} ({n} места)", e=label, old=t_item(old), new=t_item(new), n=qty))
+        # недостигът, който не стана със замени (21.12.2026: преди тук излизаше „✅ всички са налични“)
+        if result["short"]:
+            missing = ", ".join(t("{k} - не стигат {n} бр.", k=t_item(k), n=f"{q:g}") for k, q in result["short"].items())
+            short_lines.append(t("- **{e}**: {missing}", e=label, missing=missing))
     if lines:
         st.info(t("🔁 Редене според складовата наличност - сменени панели:") + "\n" + "\n".join(lines))
+    if short_lines:
+        st.warning(t("⚠️ Редене според складовата наличност - не може да се нареди изцяло от склада (няма с какво "
+                     "да се заменят):") + "\n" + "\n".join(short_lines))
+    short, _missing = stock_shortages(df_calc)
+    if any(not k.startswith(BOM_PANEL_PREFIXES) for k, _q, _a in short):
+        st.caption(t("Аксесоарите (ригели, ъгли, ръкохватки, шпилки ...) не се заменят - следват панелите."))
+    if lines or short_lines:
+        return
+    if any(k.startswith(BOM_PANEL_PREFIXES) for k, _q, _a in short):
+        # замените са по таблицата; обединените елементи и корекциите от таб 3 сменят сметката след тях
+        st.info(t("ℹ️ Редене според складовата наличност: по таблицата панелите стигат - недостигът по-долу е от "
+                  "обединените елементи или корекциите в таб 3."))
     else:
         st.info(t("✅ Редене според складовата наличност: всички панели по алгоритъма са налични."))
 
@@ -1398,8 +1448,8 @@ def face_field(elem_type, face):
     return {"A": "Стена A (см)", "B": "Стена B (см)", "C": "Стена C (см)"}.get(letter, "")
 
 def ui_face(name):
-    """„A1 ляво“ на езика на екрана."""
-    return " ".join(t(w) if w in ("ляво", "дясно", "среда") else w for w in str(name).split())
+    """„A1 ляво“, „Край 1“ на езика на екрана."""
+    return " ".join(t(w) if w in ("ляво", "дясно", "среда", "Край") else w for w in str(name).split())
 
 def group_sides_table(rows):
     """
@@ -1805,6 +1855,7 @@ def open_project(pid):
     h = project["std_height_cm"]
     st.session_state["std_height_cm"] = h
     st.session_state["stock_layout_on"] = bool(project.get("stock_layout", False))
+    st.session_state["stock_no_mirror"] = bool(project.get("no_mirror", False))
     choice = f"{h} см"
     if choice in STD_HEIGHT_CHOICES:
         st.session_state["std_height_choice_cm"] = choice
@@ -1819,7 +1870,8 @@ def save_current_project():
         projects_store.save_project(st.session_state["projects"], pid,
                                     elements=st.session_state["edited_df"],
                                     std_height_cm=st.session_state.get("std_height_cm", DEFAULT_HEIGHT_CM),
-                                    stock_layout=st.session_state.get("stock_layout_on", False))
+                                    stock_layout=st.session_state.get("stock_layout_on", False),
+                                    no_mirror=st.session_state.get("stock_no_mirror", False))
 
 def close_project():
     save_current_project()
@@ -2361,6 +2413,298 @@ with tab1:
     ai_box = st.container()        # „💬 Корекции и въпроси с AI“ - под 3D плана
     preview_box = st.container()   # прегледът на елементите - под 3D плана
 
+MANUAL_CELL_LIMIT = 49000   # клетка в Google - до 50 000 знака
+
+MANUAL_ERRORS = {
+    "bad": "напишете ширините на панелите, напр. „60 | 60 | 30 | 30“",
+    "width": "няма панел с ширина {w} см за този ред (има: {allowed})",
+    "sum": "сборът е {s} см, а трябва да е {total} см",
+    "tc": "най-много един компенсатор TC в сегмента",
+}
+
+def save_manual_panels(panels, message=None):
+    """Записва ръчната корекция с проекта; готовите файлове - наново; презарежда цялата страница."""
+    if len(json.dumps(panels, ensure_ascii=False)) > MANUAL_CELL_LIMIT:
+        st.error(t("❌ Ръчните корекции са твърде много, за да се запазят в архива (над 49 000 знака). Махнете "
+                   "корекцията на някой елемент."))
+        return
+    projects_store.save_project(st.session_state["projects"], st.session_state["current_project"], panels=panels)
+    for key in ("excel_bytes", "floor_pdf_all"):
+        st.session_state.pop(key, None)
+    st.session_state["manual_editor_version"] = st.session_state.get("manual_editor_version", 0) + 1
+    if message:
+        st.session_state["manual_message"] = message
+    st.rerun()
+
+def manual_elements(df_calc):
+    """Елементите за ръчна корекция - по ключ (еднаквите редове заедно), без обединените: {ключ: (тип, ред, имена)}."""
+    found = {}
+    for _, row in df_calc.iterrows():
+        if group_of(row):
+            continue
+        elem_type = str(row.get("type", "wall"))
+        try:
+            key = manual_key(elem_type, row)
+        except Exception:
+            continue
+        if key in found:
+            found[key][2].append(format_element_label(elem_type, row.get("name", "")))
+        else:
+            found[key] = (elem_type, row, [format_element_label(elem_type, row.get("name", ""))])
+    return found
+
+def prune_manual_panels(found):
+    """Корекциите на елементи със сменени размери (или изтрити) се махат - сегментите вече са други."""
+    panels = stored_panels()
+    gone = {key for key in panels["edits"] if key not in found}
+    gone |= {s.get("scope") for s in panels["swaps"] if s.get("scope") != "*" and s.get("scope") not in found}
+    if not gone:
+        return
+    panels["edits"] = {k: v for k, v in panels["edits"].items() if k not in gone}
+    panels["swaps"] = [s for s in panels["swaps"] if s.get("scope") not in gone]
+    projects_store.save_project(st.session_state["projects"], st.session_state["current_project"], panels=panels)
+    st.warning(t("⚠️ Ръчната корекция на панелите на {n} елемента е махната - размерите им са сменени или са изтрити.",
+                 n=len(gone)))
+
+def manual_row_height(tag):
+    """Височината на реда от записа („150“, „15п“ - редът панели 15)."""
+    return PANEL_ROW_15 if str(tag).endswith("п") else int(tag)
+
+def manual_codes_text(widths, h):
+    """[30, 30] -> „2 x TK 150/30“; [35, 25] -> „TK 150/35 + TK 150/25“."""
+    counts = {}
+    for w in widths:
+        code = t_item(format_panel_code(w, h))
+        counts[code] = counts.get(code, 0) + 1
+    return " + ".join(f"{n} x {code}" if n > 1 else code for code, n in counts.items())
+
+def manual_swap_text(swap):
+    """„TK 150/60 → 2 x TK 150/30 (4 места)“ - замяната с думи."""
+    h = manual_row_height(swap["h"])
+    old = t_item(format_panel_code(int(swap["w"]), h))
+    new = manual_codes_text(swap["new"], h) if swap.get("new") else t("махнат - сегментът е нареден наново")
+    places = t("всички места") if swap.get("places") is None else t("до {n} места", n=swap["places"])
+    if swap.get("scope") == "*":
+        places += ", " + t("във всеки елемент на проекта")
+    return f"{old} → {new} ({places})"
+
+def manual_edits_form(key, layout, edits, before_col, panels):
+    """„Разширено“: ширините по сегменти в таблица - върху реденето със замените (за редките случаи)."""
+    faces = {f["name"]: f for f in layout["faces"]}
+    current, _skipped = manual_panels.apply_edits(layout, edits)
+    now_rows = {(p["face"], p["r"], p["i"]): p["widths"] for p in manual_panels.editable_rows(current)}
+    table = []
+    for p in manual_panels.editable_rows(layout):
+        face = faces[p["face"]]
+        now = now_rows.get((p["face"], p["r"], p["i"]), p["widths"])
+        shown = manual_panels.widths_text(manual_panels.display_widths(face, p["i"], now))
+        table.append({"face": p["face"], "r": p["r"], "i": p["i"], "h": manual_panels.row_tag(p["h"]),
+                      "total": sum(p["widths"]), "shown": shown,
+                      t("Страна"): ui_face(p["face"]),
+                      t("Ред (см)"): f"{p['r'] + 1}: {int(p['h'])}",
+                      t("Сегмент (см)"): ui_num(p["seg"]),
+                      before_col: manual_panels.widths_text(manual_panels.display_widths(face, p["i"], p["widths"])),
+                      t("Ръчно"): shown})
+    version = st.session_state.get("manual_editor_version", 0)
+    with st.form(f"manual_form_{version}", border=False):
+        edited = st.data_editor(
+            pd.DataFrame(table), hide_index=True, use_container_width=True, key=f"manual_editor_{version}",
+            column_order=[t("Страна"), t("Ред (см)"), t("Сегмент (см)"), before_col, t("Ръчно")],
+            disabled=[t("Страна"), t("Ред (см)"), t("Сегмент (см)"), before_col],
+            column_config={t("Ръчно"): st.column_config.TextColumn(t("Ръчно"), help=t(
+                "Ширините на панелите отляво надясно, както в изгледа отпред, разделени с „|“."))})
+        mirror = st.checkbox(t("↔️ Огледално - същите панели на отсрещната страна (A → A1)"), value=True,
+                             key=f"manual_mirror_{version}",
+                             help=t("Шпилките минават през фугите между панелите - затова отсрещните страни са "
+                                    "огледални. Сменено ръчно и на отсрещната страна - остава както е написано."))
+        col_save, col_reset, _col = st.columns([1, 1, 2])
+        save_btn = col_save.form_submit_button(t("💾 Обнови и запази"), use_container_width=True,
+                                               key="manual_edits_save")
+        reset_btn = col_reset.form_submit_button(t("↺ Без ширините по сегменти"), use_container_width=True,
+                                                 disabled=not edits, key="manual_edits_reset")
+    if reset_btn:
+        panels["edits"].pop(key, None)
+        save_manual_panels(panels, t("✅ Ширините по сегменти са махнати."))
+    if not save_btn:
+        return
+    # сменените сега (touched) - и огледално на отсрещната страна; другите (kept) остават, освен където огледалното
+    # ги покрива
+    touched, kept, errors = [], [], []
+    for _, r in edited.iterrows():
+        face = faces[r["face"]]
+        text = str(r[t("Ръчно")] or "").strip()
+        widths = manual_panels.parse_widths(text)
+        if not text or (widths is not None and widths == manual_panels.parse_widths(r[before_col])):
+            continue   # без промяна (празно - както преди корекцията)
+        h = layout["height_levels"][int(r["r"])]
+        problem = manual_panels.check_widths(widths, h, r["total"])
+        if problem:
+            code, values = problem
+            errors.append(f"- **{r[t('Страна')]}, {t('ред')} {r[t('Ред (см)')]}**: " + t(MANUAL_ERRORS[code], **values))
+            continue
+        edit = {"face": r["face"], "r": int(r["r"]), "h": r["h"], "i": int(r["i"]),
+                "total": int(round(r["total"])), "widths": manual_panels.display_widths(face, int(r["i"]), widths)}
+        (kept if widths == manual_panels.parse_widths(r["shown"]) else touched).append(edit)
+    if errors:
+        st.error(t("❌ Корекцията не е запазена - поправете:") + "\n" + "\n".join(errors))
+        return
+    new_edits = manual_panels.mirror_edits(layout, touched) if mirror else touched
+    places = {(e["face"], e["r"], e["i"]) for e in new_edits}
+    new_edits += [e for e in kept if (e["face"], e["r"], e["i"]) not in places]
+    if new_edits:
+        panels["edits"][key] = new_edits
+    else:
+        panels["edits"].pop(key, None)
+    save_manual_panels(panels, t("✅ Ръчната корекция е запазена - важи за целия проект."))
+
+@st.fragment
+def render_manual_panels(df_calc):
+    """
+    „🔧 Ръчна корекция на панелите“ (раздел 2, под таблицата, не е сгънато; потребителят 22.12.2026): замяна на панел
+    с готово решение (по-малки панели със същата ширина или „махни панела“) - за избрания елемент или целия проект, на
+    всички или на част от местата; огледално на отсрещната страна. Върху реденето по склада (с отметката) или по
+    алгоритъма. В сгънатото „Разширено“ - ширините по сегменти. Отделна част (st.fragment) - изборът не презарежда
+    цялата страница; записът - да (сметките в другите табове следват).
+    """
+    st.subheader(t("🔧 Ръчна корекция на панелите"))
+    st.caption(t("Изберете елемент, панела в него и с какво да се замени - програмата предлага само готови решения със "
+                 "същата ширина от панелите, които ги има. Срещу всяко място на отсрещната страна (A1) се сменя "
+                 "огледално. Замяната е върху реденето по склада (когато е с отметка) или по алгоритъма и важи за "
+                 "целия проект - сметките, чертежите, офертата, склада и тактовете; аксесоарите следват. Обединените "
+                 "елементи и таб „Без малки панели“ - без замени. Сменени размери на елемента - замените му се махат."))
+    message = st.session_state.pop("manual_message", None)
+    if message:
+        st.success(message)
+    if df_calc.empty:
+        st.info(t("ℹ️ Въведете елементи в Таб 1 и натиснете 'Запази и Изчисли'."))
+        return
+    found = manual_elements(df_calc)
+    prune_manual_panels(found)
+    if not found:
+        st.info(t("ℹ️ Няма елементи за ръчна корекция (обединените елементи - без)."))
+        return
+    panels = stored_panels()
+
+    def label(key):
+        elem_type, row, names = found[key]
+        dims, _area = element_dims_and_area(elem_type, row)
+        own = key in panels["edits"] or any(s.get("scope") == key for s in panels["swaps"])
+        return f"{'🔧 ' if own else ''}{', '.join(names)} — {t_item(dims)}"
+
+    keys = list(found)
+    if st.session_state.get("manual_element") not in keys:   # сменен или изтрит елемент - първият
+        st.session_state.pop("manual_element", None)
+    key = st.selectbox(t("Елемент:"), keys, format_func=label, key="manual_element")
+    elem_type, row, _names = found[key]
+    try:
+        base = base_layout(elem_type, row)
+    except Exception as exc:  # noqa: BLE001 - грешни размери: предупреждението е под таблицата
+        st.error(t("Елементът не може да се начертае - проверете размерите ({error}).", error=exc))
+        return
+    if base is None:
+        return
+    swaps, edits = manual_rules(elem_type, row)
+    current, skipped, done = manual_panels.apply_all(base, swaps, edits)
+    stock_on = bool(st.session_state.get("stock_plan", {}).get(row_layout_key(elem_type, row)))
+    before_col = t("По склада") if stock_on else t("По алгоритъма")
+    st.markdown(t("**Панели в елемента (за 1 бр.):** ")
+                + " ".join(f":gray-badge[{t_item(code)} – {qty} {t('бр.')}]"
+                           for code, qty in count_panels(current).items()))
+
+    # --- замяна с готово решение ---
+    choices = manual_panels.panel_choices(current)
+    if not choices:
+        st.info(t("ℹ️ В елемента няма панели за замяна."))
+    else:
+        available, _listed = stock_available()
+
+        def panel_label(k):
+            tag, h, w, n = choices[k]
+            return t("{code} - ред {h} см ({n} места)", code=t_item(format_panel_code(w, h)), h=int(h), n=n)
+
+        if st.session_state.get("manual_swap_panel", 0) >= len(choices):
+            st.session_state.pop("manual_swap_panel", None)
+        col_old, col_new = st.columns(2)
+        pick = col_old.selectbox(t("Замени панел:"), range(len(choices)), format_func=panel_label,
+                                 key="manual_swap_panel")
+        tag, h, w, n = choices[pick]
+        options = manual_panels.swap_options(h, w)
+
+        def option_label(k):
+            if k == len(options):
+                return t("Махни този панел - сегментът се реди наново от другите панели")
+            text = manual_codes_text(options[k], h)
+            stock = [available.get(stock_key(format_panel_code(x, h))) for x in dict.fromkeys(options[k])]
+            if any(v is not None for v in stock):
+                text += " " + t("(на склад: {q})", q=" / ".join("–" if v is None else f"{v:g}" for v in stock))
+            return text
+
+        if st.session_state.get("manual_swap_new", 0) > len(options):
+            st.session_state.pop("manual_swap_new", None)
+        new_k = col_new.selectbox(t("С:"), range(len(options) + 1), format_func=option_label, key="manual_swap_new")
+        col_scope, col_all, col_n = st.columns([2, 1, 1], vertical_alignment="bottom")
+        scope = col_scope.radio(t("За:"), ["element", "project"], horizontal=True, key="manual_swap_scope",
+                                format_func=lambda x: t("този елемент") if x == "element"
+                                else t("всички елементи в проекта с този панел"))
+        everywhere = col_all.checkbox(t("на всички места"), value=True, key="manual_swap_all")
+        places = None
+        if not everywhere:
+            places = int(col_n.number_input(
+                t("Колко места") if scope == "element" else t("Колко места във всеки елемент"),
+                min_value=1, max_value=n if scope == "element" else 999, value=1, step=1, key="manual_swap_places"))
+        if st.button(t("💾 Замени и запази"), type="primary", key="manual_swap_save"):
+            swap = {"scope": key if scope == "element" else "*", "h": tag, "w": int(w),
+                    "new": options[new_k] if new_k < len(options) else [], "places": places}
+            panels["swaps"].append(swap)
+            save_manual_panels(panels, t("✅ Замяната е запазена - важи за целия проект: {what}",
+                                         what=manual_swap_text(swap)))
+
+    # --- направените замени ---
+    if swaps:
+        st.markdown(t("**Направени замени** (за този елемент):"))
+        for swap, n_done in zip(swaps, done):
+            idx = next(i for i, s in enumerate(panels["swaps"]) if s is swap or s == swap)
+            col_text, col_del = st.columns([5, 1], vertical_alignment="center")
+            note = t("сменени {n} места", n=n_done) if n_done else t("⚠️ няма такъв панел - не е сменено нищо")
+            col_text.markdown(f"- {manual_swap_text(swap)} – {note}")
+            if col_del.button(t("✖ Махни"), key=f"manual_swap_del_{idx}"):
+                panels["swaps"].pop(idx)
+                save_manual_panels(panels, t("✅ Замяната е махната."))
+        own = [s for s in panels["swaps"] if s.get("scope") == key]
+        if own and st.button(t("↺ Махни замените на този елемент"), key="manual_swap_reset"):
+            panels["swaps"] = [s for s in panels["swaps"] if s.get("scope") != key]
+            save_manual_panels(panels, t("✅ Замените на елемента са махнати - панелите са {how}.",
+                                         how=t("по склада") if stock_on else t("по алгоритъма")))
+    if skipped:
+        st.warning(t("⚠️ {n} от корекциите на този елемент не се прилагат - реденето отдолу е сменено (по склада или "
+                     "по височина). Проверете и запазете наново.", n=len(skipped)))
+
+    # --- разликата и изгледите отпред ---
+    if any(done) or (edits and len(skipped) < len(edits)):
+        one = pd.Series(dict(row, count=1))
+        bom_before = {**count_panels(base), **get_element_accessories(elem_type, one, layout=base)}
+        bom_after = {**count_panels(current), **get_element_accessories(elem_type, one, layout=current)}
+        diff = [{t("Артикул"): t_item(code), before_col: bom_before.get(code, 0), t("Ръчно"): bom_after.get(code, 0),
+                 t("Разлика"): bom_after.get(code, 0) - bom_before.get(code, 0)}
+                for code in list(bom_before) + [c for c in bom_after if c not in bom_before]
+                if bom_before.get(code, 0) != bom_after.get(code, 0)]
+        st.markdown(t("**Разлика за 1 бр.** (панели и аксесоари):"))
+        if diff:
+            st.dataframe(pd.DataFrame(diff), hide_index=True)
+        else:
+            st.caption(t("Бройките са същите - сменено е само мястото на панелите."))
+        name = format_element_label(elem_type, row.get("name", ""))
+        col_b, col_a = st.columns(2)
+        col_b.image(generate_front_view_buf(base, name).getvalue(), caption=before_col, use_container_width=True)
+        col_a.image(generate_front_view_buf(current, name).getvalue(), caption=t("С ръчната корекция"),
+                    use_container_width=True)
+
+    with st.expander(t("⚙️ Разширено - ширините по сегменти (за редките случаи)")):
+        st.caption(t("Ширините на всеки сегмент отляво надясно, както в изгледа отпред (напр. „60 | 60 | 30 | 30“). "
+                     "Сборът остава същият, панелите - само такива, каквито има за реда. Прилага се след замените."))
+        after_swaps = manual_panels.apply_all(base, swaps, [])[0]
+        manual_edits_form(key, after_swaps, edits, before_col, panels)
+
 with tab2:
     st.header(t("2. Таблица с кофражни елементи"))
     st.subheader(t("📏 Стандартна височина на етажа"))
@@ -2394,9 +2738,17 @@ with tab2:
 
     st.checkbox(t("📦 Редене според складовата наличност"), key="stock_layout_on", on_change=save_current_project,
                 help=t("Панелите се редят по алгоритъма. Когато някой панел не стига в склада (таб „Складова "
-                       "наличност“), той се заменя с най-малко по-малки налични панели в същия ред, а ако не може - "
-                       "елементът се пренарежда по височина (напр. 300 = 120 + 120 + 60). Най-големите елементи "
-                       "вземат от склада първи. Отметката се пази в проекта."))
+                       "наличност“), той се заменя с най-малко по-малки налични панели в същия ред; ако няма по-малки - "
+                       "сегментът се реди наново от наличните (и по-големи) панели; ако и така не стига - елементът се "
+                       "пренарежда по височина (напр. 300 = 120 + 120 + 60). Когато не може изцяло - частично, с най-малък "
+                       "недостиг. Най-големите елементи вземат от склада първи. Аксесоарите не се заменят. "
+                       "Отметката се пази в проекта."))
+    st.checkbox(t("↔️ Неогледално, където няма шпилки"), key="stock_no_mirror", on_change=save_current_project,
+                disabled=not st.session_state.get("stock_layout_on"),
+                help=t("Само с „Редене според складовата наличност“ и само при недостиг: ако огледалната замяна не "
+                       "стига, панелите се сменят поотделно на страните, където не минават шпилки - тесните страни "
+                       "на колоните (до 35 см), челата на стените и редовете без шпилки (горните ивици). Където "
+                       "минават шпилки, отсрещните страни остават огледални. Отметката се пази в проекта."))
     render_drawing_notes()   # забележките на AI - точно над таблица 1
     st.subheader(t("✏️ Таблица с кофражни елементи"))
     
@@ -2543,6 +2895,8 @@ with tab2:
     update_group_plan(df_saved)
     show_stock_layout_notes(df_saved)
     show_stock_warnings(df_saved)
+    st.divider()
+    render_manual_panels(df_saved)
 
 def render_elements_preview():
     """
@@ -4420,7 +4774,8 @@ def wood_rows(df_calc, settings):
     без избягвани панели остават. Кешира се по таблицата и настройките.
     """
     signature = (df_calc.to_json(), json.dumps(settings, sort_keys=True, default=str),
-                 repr(st.session_state.get("stock_plan_signature")), repr(st.session_state.get("group_plan_signature")))
+                 repr(st.session_state.get("stock_plan_signature")), repr(st.session_state.get("group_plan_signature")),
+                 json.dumps(stored_panels(), sort_keys=True, ensure_ascii=False))
     cached = st.session_state.get("wood_cache")
     if cached and cached[0] == signature:
         return cached[1]
@@ -4471,6 +4826,51 @@ def wood_bom(rows, key="bom", rods=True):
             if rods or code not in WOOD_ROD_CODES:
                 total[code] = total.get(code, 0) + qty
     return total
+
+def wood_need_by_key(bom, rods=True):
+    """Нужното по stock_key (както в склада); без шпилките зад дъските, когато отметката е махната."""
+    need = {}
+    for code, qty in bom.items():
+        key = stock_key(code)
+        if key and qty and (rods or code not in WOOD_ROD_CODES):
+            need[key] = need.get(key, 0) + qty
+    return need
+
+def show_wood_stock_warnings(bom_alg, bom_wood, rods):
+    """
+    Недостигът в склада за варианта с дъски (потребителят, 22.12.2026) - като show_stock_warnings(), но по сметката
+    с дъски, с недостига по алгоритъма за сравнение и липсите, които дъските махат. Без корекциите и тактовете
+    (тук не важат); без нито една въведена наличност - нищо.
+    """
+    available, listed = stock_available()
+    if not available:
+        return
+    need_alg, need_wood = wood_need_by_key(bom_alg), wood_need_by_key(bom_wood, rods)
+    short, fixed = [], []
+    for key, qty in need_wood.items():
+        if key in available and qty > available[key]:
+            alg_short = need_alg.get(key, 0) - available[key]
+            line = t("- **{k}**: нужни {q} бр., на склад {a} бр. (не стигат {d} бр.)",
+                     k=key, q=f"{qty:g}", a=f"{available[key]:g}", d=f"{qty - available[key]:g}")
+            if alg_short <= 0:
+                line += " - " + t("по алгоритъма стигат")
+            elif alg_short != qty - available[key]:
+                line += " - " + t("по алгоритъма не стигат {d}", d=f"{alg_short:g}")
+            short.append(line)
+    for key, qty in need_alg.items():
+        if key in available and qty > available[key] and need_wood.get(key, 0) <= available[key]:
+            fixed.append(key)
+    missing = [t("- **{k}**: нужни {q} бр.", k=k, q=f"{q:g}") for k, q in need_wood.items() if k not in listed]
+    if short:
+        st.warning(t("⚠️ С дъски не стигат в склада (таб „Складова наличност“):") + "\n" + "\n".join(short))
+    if fixed:
+        st.success(t("✅ С дъските отпадат липсите на: {items}", items=", ".join(fixed)))
+    if missing:
+        st.warning(t("⚠️ Няма ги в складовата наличност:") + "\n" + "\n".join(missing))
+    if not short and not missing:
+        st.success(t("✅ С дъски всички панели и аксесоари стигат"))
+    st.caption(t("Корекциите на бройките и тактовете тук не важат - недостигът „по алгоритъма“ може да се различава "
+                 "от предупреждението в таб 1."))
 
 def wood_ends_text(wood, unit="см"):
     """„10 / 10 см“ - дъските на краищата."""
@@ -4620,15 +5020,13 @@ def render_wood_tab(df_calc, current):
     if av_wood:
         st.caption(t("Остават избягвани панели там, където няма свободен край (до ъгъл, срещу реброто на Т-стена) "
                      "или в редовете легнали."))
+    show_wood_stock_warnings(bom_alg, bom_wood, settings["rods"])
 
     st.subheader(t("📦 Сравнение: по алгоритъма и с дъски"))
     available, _listed = stock_available()
     order = [c for c in bom_item_codes(True) + bom_item_codes(False) if c in bom_alg or c in bom_wood]
     order += sorted(c for c in set(bom_alg) | set(bom_wood) if c not in order)
-    need_by_key = {}
-    for code, qty in bom_wood.items():
-        if settings["rods"] or code not in WOOD_ROD_CODES:
-            need_by_key[stock_key(code)] = need_by_key.get(stock_key(code), 0) + qty
+    need_by_key = wood_need_by_key(bom_wood, settings["rods"])
     comp = []
     for code in order:
         a, w = int(bom_alg.get(code, 0)), int(bom_wood.get(code, 0))
