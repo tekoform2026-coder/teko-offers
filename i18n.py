@@ -585,12 +585,16 @@ EN = {
     # Редене според складовата наличност
     "📦 Редене според складовата наличност": "📦 Layout by available stock",
     "Панелите се редят по алгоритъма. Когато някой панел не стига в склада (таб „Складова "
-    "наличност“), той се заменя с най-малко по-малки налични панели в същия ред, а ако не може - "
-    "елементът се пренарежда по височина (напр. 300 = 120 + 120 + 60). Най-големите елементи "
-    "вземат от склада първи. Отметката се пази в проекта.":
+    "наличност“), той се заменя с най-малко по-малки налични панели в същия ред; ако няма по-малки - "
+    "сегментът се реди наново от наличните (и по-големи) панели; ако и така не стига - елементът се "
+    "пренарежда по височина (напр. 300 = 120 + 120 + 60). Когато не може изцяло - частично, с най-малък "
+    "недостиг. Най-големите елементи вземат от склада първи. Аксесоарите не се заменят. "
+    "Отметката се пази в проекта.":
         "Panels are laid out by the algorithm. When a panel is short in stock (tab “Stock”), it is replaced "
-        "with the fewest smaller panels in stock in the same row; if that is not possible, the element is "
-        "re-laid by height (e.g. 300 = 120 + 120 + 60). The largest elements take from stock first. "
+        "with the fewest smaller panels in stock in the same row; if there are none, the segment is re-laid "
+        "from the panels in stock (larger ones too); if that is not enough, the element is re-laid by height "
+        "(e.g. 300 = 120 + 120 + 60). When it cannot be done fully - partially, with the smallest shortage. "
+        "The largest elements take from stock first. Accessories are not replaced. "
         "The checkbox is saved with the project.",
     "ℹ️ Редене според складовата наличност: няма въведена наличност - панелите са по алгоритъма.":
         "ℹ️ Layout by available stock: no stock quantities entered - panels follow the algorithm.",
@@ -599,6 +603,26 @@ EN = {
     "🔁 Редене според складовата наличност - сменени панели:": "🔁 Layout by available stock - replaced panels:",
     "✅ Редене според складовата наличност: всички панели по алгоритъма са налични.":
         "✅ Layout by available stock: all panels of the algorithm layout are in stock.",
+    "↔️ Неогледално, където няма шпилки": "↔️ Not mirrored where there are no tie rods",
+    "Само с „Редене според складовата наличност“ и само при недостиг: ако огледалната замяна не "
+    "стига, панелите се сменят поотделно на страните, където не минават шпилки - тесните страни "
+    "на колоните (до 35 см), челата на стените и редовете без шпилки (горните ивици). Където "
+    "минават шпилки, отсрещните страни остават огледални. Отметката се пази в проекта.":
+        "Only with “Layout by available stock” and only when stock is short: if the mirrored replacement is not "
+        "enough, panels are replaced separately on the sides without tie rods - the narrow sides of columns "
+        "(up to 35 cm), wall ends and rows without tie rods (top strips). Where tie rods pass, opposite sides "
+        "stay mirrored. The checkbox is saved with the project.",
+    "{k} - не стигат {n} бр.": "{k} - {n} pcs short",
+    "- **{e}**: {missing}": "- **{e}**: {missing}",
+    "⚠️ Редене според складовата наличност - не може да се нареди изцяло от склада (няма с какво "
+    "да се заменят):":
+        "⚠️ Layout by available stock - cannot be laid out fully from stock (nothing to replace them with):",
+    "Аксесоарите (ригели, ъгли, ръкохватки, шпилки ...) не се заменят - следват панелите.":
+        "Accessories (walings, corners, handles, tie rods ...) are not replaced - they follow the panels.",
+    "ℹ️ Редене според складовата наличност: по таблицата панелите стигат - недостигът по-долу е от "
+    "обединените елементи или корекциите в таб 3.":
+        "ℹ️ Layout by available stock: by the table the panels are enough - the shortage below comes from "
+        "joined elements or the corrections in tab 3.",
 
     # Таб 3
     "3. Спецификация на кофражните елементи и панели TEKO": "3. Specification of formwork elements and TEKO panels",
@@ -939,6 +963,107 @@ EN = {
     "По алгоритъма": "By the algorithm",
     "Разлика": "Difference",
     "Остават (с дъски)": "Remaining (with timber)",
+
+    # Ръчна корекция на панелите (раздел 2, 22.12.2026)
+    "🔧 Ръчна корекция на панелите": "🔧 Manual panel correction",
+    "Изберете елемент, панела в него и с какво да се замени - програмата предлага само готови решения със същата "
+    "ширина от панелите, които ги има. Срещу всяко място на отсрещната страна (A1) се сменя огледално. Замяната е "
+    "върху реденето по склада (когато е с отметка) или по алгоритъма и важи за целия проект - сметките, чертежите, "
+    "офертата, склада и тактовете; аксесоарите следват. Обединените елементи и таб „Без малки панели“ - без замени. "
+    "Сменени размери на елемента - замените му се махат.":
+        "Choose an element, a panel in it and what to replace it with - the program offers only ready-made solutions "
+        "of the same width from the panels that exist. Each place on the opposite side (A1) is changed as a mirror. "
+        "The replacement is applied on top of the stock-based layout (when ticked) or the algorithm and is valid for "
+        "the whole project - the calculations, drawings, quotation, stock and cycles; the accessories follow. "
+        "Combined elements and the \"No small panels\" tab - without replacements. Changed element dimensions - its "
+        "replacements are removed.",
+    "ℹ️ Няма елементи за ръчна корекция (обединените елементи - без).":
+        "ℹ️ No elements for manual correction (combined elements are excluded).",
+    "Елемент:": "Element:",
+    "⚠️ {n} от корекциите на този елемент не се прилагат - реденето отдолу е сменено (по склада или по височина). "
+    "Проверете и запазете наново.":
+        "⚠️ {n} of the corrections of this element are not applied - the layout below has changed (by stock or by "
+        "height). Check and save again.",
+    "По склада": "By stock",
+    "Ред (см)": "Row (cm)",
+    "Сегмент (см)": "Segment (cm)",
+    "Ръчно": "Manual",
+    "Ширините на панелите отляво надясно, както в изгледа отпред, разделени с „|“.":
+        "The panel widths from left to right, as in the front view, separated by \"|\".",
+    "↔️ Огледално - същите панели на отсрещната страна (A → A1)":
+        "↔️ Mirrored - the same panels on the opposite side (A → A1)",
+    "Шпилките минават през фугите между панелите - затова отсрещните страни са огледални. Сменено ръчно и на "
+    "отсрещната страна - остава както е написано.":
+        "The tie rods pass through the joints between the panels - that is why the opposite sides are mirrored. "
+        "Changed by hand on the opposite side as well - stays as written.",
+    "💾 Обнови и запази": "💾 Update and save",
+    "по склада": "by stock",
+    "по алгоритъма": "by the algorithm",
+    "ред": "row",
+    "напишете ширините на панелите, напр. „60 | 60 | 30 | 30“": "write the panel widths, e.g. \"60 | 60 | 30 | 30\"",
+    "няма панел с ширина {w} см за този ред (има: {allowed})":
+        "there is no panel {w} cm wide for this row (available: {allowed})",
+    "сборът е {s} см, а трябва да е {total} см": "the total is {s} cm, it must be {total} cm",
+    "най-много един компенсатор TC в сегмента": "at most one TC compensator in the segment",
+    "❌ Корекцията не е запазена - поправете:": "❌ The correction is not saved - fix:",
+    "✅ Ръчната корекция е запазена - важи за целия проект.":
+        "✅ The manual correction is saved - it is valid for the whole project.",
+    "❌ Ръчните корекции са твърде много, за да се запазят в архива (над 49 000 знака). Махнете корекцията на някой "
+    "елемент.":
+        "❌ There are too many manual corrections to save them in the archive (over 49,000 characters). Remove the "
+        "correction of some element.",
+    "⚠️ Ръчната корекция на панелите на {n} елемента е махната - размерите им са сменени или са изтрити.":
+        "⚠️ The manual panel correction of {n} element(s) is removed - their dimensions were changed or they were "
+        "deleted.",
+    "**Разлика за 1 бр.** (панели и аксесоари):": "**Difference for 1 pc** (panels and accessories):",
+    "Бройките са същите - сменено е само мястото на панелите.":
+        "The quantities are the same - only the position of the panels has changed.",
+    "С ръчната корекция": "With the manual correction",
+    "махнат - сегментът е нареден наново": "removed - the segment is laid out again",
+    "всички места": "all places",
+    "до {n} места": "up to {n} places",
+    "във всеки елемент на проекта": "in every element of the project",
+    "↺ Без ширините по сегменти": "↺ Without the segment widths",
+    "✅ Ширините по сегменти са махнати.": "✅ The segment widths are removed.",
+    "**Панели в елемента (за 1 бр.):** ": "**Panels in the element (for 1 pc):** ",
+    "ℹ️ В елемента няма панели за замяна.": "ℹ️ The element has no panels to replace.",
+    "{code} - ред {h} см ({n} места)": "{code} - row {h} cm ({n} places)",
+    "Замени панел:": "Replace panel:",
+    "Махни този панел - сегментът се реди наново от другите панели":
+        "Remove this panel - the segment is laid out again from the other panels",
+    "(на склад: {q})": "(in stock: {q})",
+    "С:": "With:",
+    "За:": "For:",
+    "този елемент": "this element",
+    "всички елементи в проекта с този панел": "all elements in the project with this panel",
+    "на всички места": "in all places",
+    "Колко места": "How many places",
+    "Колко места във всеки елемент": "How many places in each element",
+    "💾 Замени и запази": "💾 Replace and save",
+    "✅ Замяната е запазена - важи за целия проект: {what}":
+        "✅ The replacement is saved - it is valid for the whole project: {what}",
+    "**Направени замени** (за този елемент):": "**Replacements made** (for this element):",
+    "сменени {n} места": "{n} places changed",
+    "⚠️ няма такъв панел - не е сменено нищо": "⚠️ no such panel - nothing was changed",
+    "✖ Махни": "✖ Remove",
+    "✅ Замяната е махната.": "✅ The replacement is removed.",
+    "↺ Махни замените на този елемент": "↺ Remove the replacements of this element",
+    "✅ Замените на елемента са махнати - панелите са {how}.":
+        "✅ The replacements of the element are removed - the panels are {how}.",
+    "⚙️ Разширено - ширините по сегменти (за редките случаи)": "⚙️ Advanced - the segment widths (for rare cases)",
+    "Ширините на всеки сегмент отляво надясно, както в изгледа отпред (напр. „60 | 60 | 30 | 30“). Сборът остава "
+    "същият, панелите - само такива, каквито има за реда. Прилага се след замените.":
+        "The widths of each segment from left to right, as in the front view (e.g. \"60 | 60 | 30 | 30\"). The total "
+        "stays the same, and only panels that exist for the row are allowed. Applied after the replacements.",
+    "по алгоритъма стигат": "enough by the algorithm",
+    "по алгоритъма не стигат {d}": "short by {d} by the algorithm",
+    "⚠️ С дъски не стигат в склада (таб „Складова наличност“):": "⚠️ With timber, not enough in stock (tab “Stock”):",
+    "✅ С дъските отпадат липсите на: {items}": "✅ The timber removes the shortage of: {items}",
+    "✅ С дъски всички панели и аксесоари стигат": "✅ With timber, all panels and accessories are in stock",
+    "Корекциите на бройките и тактовете тук не важат - недостигът „по алгоритъма“ може да се различава от "
+    "предупреждението в таб 1.":
+        "The quantity corrections and the cycles do not apply here - the shortage \"by the algorithm\" may differ "
+        "from the warning in tab 1.",
     "(не е във файловете)": "(not in the files)",
     "„Остават“ - наличността минус нужното за целия проект с дъски (шпилките - заедно с другите TR 12); празна "
     "наличност не се проверява.":
