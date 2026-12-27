@@ -1397,11 +1397,13 @@ def group_view_pngs(pieces, positions, dpi=200, sides=None):
 def generate_floor_pdf(pieces, positions, info, background=None):
     """
     PDF (А3, хоризонтално): 3D изглед и изглед отгоре.
-    info: {"project", "client", "drawing", "date"}; текстовете - на езика на документа (dt).
+    info: {"project", "client", "drawing", "date", "takt" (по желание)}; текстовете - на езика на документа (dt).
     background: {"image": PIL картина, "cm_per_px"} - чертежът, бледо под елементите (по желание).
     """
     fig = plt.figure(figsize=(16.54, 11.69))
     head = dt("3D план")
+    if info.get("takt"):   # файловете по тактовете (27.12.2026) - само елементите на такта
+        head = dt("Такт {n}", n=info["takt"]) + " - " + head
     if info.get("drawing"):
         head += " - " + dt("Чертеж: {name}", name=info["drawing"])
     fig.text(0.02, 0.965, head, fontsize=18, fontweight='bold', va='top')
