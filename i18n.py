@@ -660,20 +660,11 @@ EN = {
         "chosen below.",
     "📊 Създай Excel (КСС и чертежи)": "📊 Create Excel (BoQ and drawings)",
     "Генериране на Excel...": "Generating Excel...",
-    "📄 Файлове по тактовете": "📄 Files by cycles",
-    "PDF: в началото - общата сметка при тактовете; за всеки такт - 3D план само с неговите елементи "
-    "(местата - от 3D плана), сметката на такта и чертежите на елементите му. Excel: „Кол. сметка“ - "
-    "нужното при тактовете, после за всеки такт - лист с неговата сметка и листовете на елементите му. "
-    "Корекциите на бройките не важат тук.":
-        "PDF: first the total bill of quantities for the cycles; for each cycle - a 3D plan with only its elements "
-        "(positions from the 3D plan), the bill of quantities of the cycle and the drawings of its elements. Excel: "
-        "“Bill of quantities” - what is needed for the cycles, then for each cycle - a sheet with its bill of "
-        "quantities and the sheets of its elements. Quantity corrections do not apply here.",
-    "📄 PDF по тактовете": "📄 PDF by cycles",
-    "📊 Excel по тактовете": "📊 Excel by cycles",
-    "Генериране на PDF по тактовете...": "Generating the PDF by cycles...",
-    "📥 Изтегли PDF по тактовете": "📥 Download the PDF by cycles",
-    "📥 Изтегли Excel по тактовете": "📥 Download the Excel by cycles",
+    "📊 Разпределение на елементите по тактове": "📊 Distribution of elements by cycles",
+    "Excel: за всеки такт - елементите му с броя и площта, общо за такта и за всички.":
+        "Excel: for each cycle - its elements with quantity and area, totals per cycle and overall.",
+    "📊 Създай Excel - разпределение по тактове": "📊 Create Excel - distribution by cycles",
+    "📥 Изтегли разпределението по тактове (Excel)": "📥 Download the distribution by cycles (Excel)",
     "📥 Изтегли КСС и чертежи (Excel .xlsx)": "📥 Download BoQ and drawings (Excel .xlsx)",
 
     "Език на документа:": "Document language:",
