@@ -14,9 +14,6 @@
   3. Ако и така не стига изцяло - частично: вариантът с най-малък недостиг, ако е по-малък от този на
      алгоритъма (потребителят, 21.12.2026; преди - винаги алгоритъмът); иначе - алгоритъмът.
      Недостигът остава в резултата (short) и се показва над таблицата.
-С отметката „Неогледално, където няма шпилки“ (потребителят, 21.12.2026) - ако огледално не стига, стъпка 1
-още веднъж, по отделен сегмент там, където не минават шпилки (free_places): тесните страни на колоните (до
-35 см), челата на стените, редовете без ниво на шпилки. Където минават шпилки - винаги огледално.
 Елементите вземат от склада по ред - по площ на 1 бр. (най-големите първи), при равенство - по таблицата.
 Еднаквите редове в таблицата са един елемент (броят се събира) - получават еднакво разположение.
 Проверява се само наличността, въведена в склада; панел без наличност в склада не се проверява
@@ -25,7 +22,6 @@
 from collections import Counter
 from itertools import combinations_with_replacement
 
-from accessories_calculator import NARROW_LIMIT_CM, _first_row_height, _row_at_height, waler_heights_cm
 from teko_calculator import (PANEL_ROW_15_PIECES, STRIP_PIECES, PanelRow, _face_rows, _remainder_options,
                              _round_up_to_5, _strip_misses, count_panels, format_panel_code, is_compensator_row,
                              mirror_t_stem, solve_width_cm)
@@ -76,33 +72,7 @@ def _segment_rows(face, levels):
             for h in levels]
 
 
-def free_places(layout):
-    """
-    (страна, ред), където не минават шпилки - там отсрещните страни може да не са огледални (отметката
-    „Неогледално, където няма шпилки“, потребителят 21.12.2026): редовете без ниво на шпилки (горните ивици,
-    компенсаторите, ниските елементи), челата на стените („Край“) и тесните страни на колоните (до 35 см -
-    без шпилки и ригели). Нивата и страните - както в accessories_calculator.
-    """
-    levels = layout["height_levels"]
-    tie_rows = {_row_at_height(levels, y) for y in waler_heights_cm(layout["height_cm"], _first_row_height(layout))}
-    places = set()
-    for face in layout["faces"]:
-        whole = (face["name"].startswith("Край")
-                 or (layout["type"] == "column" and face["length_cm"] <= NARROW_LIMIT_CM))
-        for r in range(len(levels)):
-            if whole or r not in tie_rows:
-                places.add((face["name"], r))
-    return places
-
-
-def _class_key(face, i, seg, r, free):
-    """Групата еднакви места: по дължина на сегмента и ред (огледално); без шпилки (free) - всеки сегмент отделно."""
-    if free and (face["name"], r) in free:
-        return ("страна", face["name"], i, r)
-    return (round(seg, 6), r)
-
-
-def _apply_segment_rows(layout, classes, free=None):
+def _apply_segment_rows(layout, classes):
     """Новите ширини на сегментите -> seg_rows и rows на страните (компенсаторите - без промяна)."""
     levels = layout["height_levels"]
     faces = []
@@ -115,7 +85,7 @@ def _apply_segment_rows(layout, classes, free=None):
                 continue
             row = []
             for i, seg in enumerate(face["segments"]):
-                key = _class_key(face, i, seg, r, free)
+                key = (round(seg, 6), r)
                 if key in classes:
                     seg_rows[r][i] = list(classes[key]["widths"])
                 widths = seg_rows[r][i]
@@ -214,11 +184,10 @@ def _shortages(need, available):
     return {k: q - available[k] for k, q in need.items() if k in available and q > available[k]}
 
 
-def replace_in_rows(layout, count, available, key, free=None):
+def replace_in_rows(layout, count, available, key):
     """
     Стъпка 1: замяна на липсващите панели в същия ред. Връща (разположение, замени, недостиг) -
     замени: [(стар код, [нови кодове], брой места)], недостиг: {ключ: колко не стигат}.
-    free: (страна, ред) без шпилки (free_places) - там всеки сегмент се сменя отделно, не огледално.
     """
     levels = layout["height_levels"]
     classes = {}   # (дължина на сегмента, ред) -> ширини и брой еднакви сегменти (x брой елементи)
@@ -229,8 +198,7 @@ def replace_in_rows(layout, count, available, key, free=None):
             for i, seg in enumerate(face["segments"]):
                 if seg <= 0 or not row[i]:
                     continue
-                cls = classes.setdefault(_class_key(face, i, seg, r, free),
-                                         {"widths": row[i], "h": levels[r], "m": 0})
+                cls = classes.setdefault((round(seg, 6), r), {"widths": row[i], "h": levels[r], "m": 0})
                 cls["m"] += count
     need = _needs(layout, count, key)
     replaced = []
@@ -241,8 +209,7 @@ def replace_in_rows(layout, count, available, key, free=None):
         if not short:
             break
         progress = False
-        # първо огледалните групи, после отделните сегменти без шпилки
-        for cls_key, cls in sorted(classes.items(), key=lambda kv: (isinstance(kv[0][0], str), kv[0])):
+        for cls_key, cls in sorted(classes.items()):
             h, m = cls["h"], cls["m"]
             # последният (най-малкият) липсващ панел в сегмента - големите остават в началото
             for idx in range(len(cls["widths"]) - 1, -1, -1):
@@ -282,30 +249,20 @@ def replace_in_rows(layout, count, available, key, free=None):
         if not progress:
             break
     if changed:
-        layout = _apply_segment_rows(layout, {k: classes[k] for k in changed}, free)
+        layout = _apply_segment_rows(layout, {k: classes[k] for k in changed})
     return layout, replaced, _shortages(need, available)
 
 
-def _replace(layout, count, available, key, mirror):
-    """Стъпка 1 огледално; без mirror и ако пак не стига - още веднъж, където няма шпилки - по сегмент."""
-    fitted, replaced, short = replace_in_rows(layout, count, available, key)
-    if short and not mirror:
-        fitted, more, short = replace_in_rows(fitted, count, available, key, free_places(fitted))
-        replaced = replaced + more
-    return fitted, replaced, short
-
-
-def fit_to_stock(layout, count, available, key, mirror=True):
+def fit_to_stock(layout, count, available, key):
     """
     Разположение за един елемент (count бр.) според наличното: стъпки 1, 2, 3 (виж горе).
-    mirror=False - отметката „Неогледално, където няма шпилки“ (free_places).
     Връща речник: layout, replaced (замените), levels_changed, short (недостигът след всичко).
     """
     need = _needs(layout, count, key)
     algorithm_short = _shortages(need, available)
     if not algorithm_short:
         return {"layout": layout, "replaced": [], "levels_changed": False, "short": {}}
-    fitted, replaced, short = _replace(layout, count, available, key, mirror)
+    fitted, replaced, short = replace_in_rows(layout, count, available, key)
     if not short:
         return {"layout": fitted, "replaced": replaced, "levels_changed": False, "short": {}}
     # стъпка 3: частично - вариантът с най-малък недостиг (при равен - без пренареждане по височина)
@@ -315,7 +272,7 @@ def fit_to_stock(layout, count, available, key, mirror=True):
         if levels == layout["height_levels"] or _strip_misses(layout["faces"], levels) > misses:
             continue
         other = _with_levels(layout, levels)
-        fitted, replaced, short = _replace(other, count, available, key, mirror)
+        fitted, replaced, short = replace_in_rows(other, count, available, key)
         # нови панели (които алгоритъмът не ползва) - само с въведена наличност
         unknown = [k for k in _needs(fitted, count, key) if k not in available and k not in need]
         if unknown:
@@ -329,12 +286,11 @@ def fit_to_stock(layout, count, available, key, mirror=True):
     return {"layout": layout, "replaced": [], "levels_changed": False, "short": algorithm_short}
 
 
-def plan_project(elements, available, key, mirror=True):
+def plan_project(elements, available, key):
     """
     Разположенията на всички елементи на проекта според склада.
     elements: [(ключ на елемента, разположение по алгоритъма, брой)] в реда на таблицата (еднаквите -
-    вече събрани); available: {ключ в склада: наличност} - само въведените; key: кодът -> ключ в склада;
-    mirror=False - неогледално, където няма шпилки.
+    вече събрани); available: {ключ в склада: наличност} - само въведените; key: кодът -> ключ в склада.
     Връща {ключ на елемента: резултата от fit_to_stock}; без въведена наличност - празен речник.
     """
     if not available:
@@ -344,7 +300,7 @@ def plan_project(elements, available, key, mirror=True):
     plan = {}
     for i in order:
         elem_key, layout, count = elements[i]
-        result = fit_to_stock(layout, count, left, key, mirror)
+        result = fit_to_stock(layout, count, left, key)
         for k, q in _needs(result["layout"], count, key).items():
             if k in left:
                 left[k] = max(0, left[k] - q)
