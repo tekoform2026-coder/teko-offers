@@ -512,12 +512,12 @@ def _draw_views(sheet, layout):
         last = _front_view(sheet, layout, group[0], label_row + 1, starts.get(group[0]["name"]))
 
 
-def _element_sheet(wb, index, element, corrected=(), title=None):
+def _element_sheet(wb, index, element, corrected=()):
     """
-    Лист „Елемент N“ (или title); връща {наименование в КСС: адрес на клетката „Кол. общо“}.
+    Лист „Елемент N“; връща {наименование в КСС: адрес на клетката „Кол. общо“}.
     corrected - наименованията, коригирани в таб 3: в КСС на елемента празни (бройката е само в „Кол. сметка“).
     """
-    ws = wb.create_sheet(title or dt("Елемент {i}", i=index))
+    ws = wb.create_sheet(dt("Елемент {i}", i=index))
     layout = element["layout"]
     count = max(1, int(element.get("count", 1)))
 
@@ -761,42 +761,54 @@ def generate_excel(elements, stock=None, prices=None, corrections=None, totals=N
     return buf
 
 
-def generate_takt_excel(takts, stock=None, prices=None):
+def takt_distribution_excel(project, takts):
     """
-    Excel по тактовете (потребителят, 27.12.2026): „Кол. сметка“ - нужното при тактовете (=MAX от листовете на
-    тактовете - най-много в един такт), после за всеки такт лист „Такт N“ (КСС като „Кол. сметка“, сборът от
-    елементите му) и листовете на елементите му („Такт N - Елемент i“).
-    takts: [(номер на такта, [елементи като в generate_excel - бройката е тази в такта])].
+    „Разпределение на елементите по тактове“ (потребителят, 27.12.2026): един лист - Такт | Кофражен елемент | Брой |
+    Площ (m²), под всеки такт „Общо такт N“ (=SUM), накрая ОБЩО. takts: [(номер, [(елемент, брой, площ m²)])] -
+    площта е за всички бройки на реда. Връща BytesIO.
     """
     wb = Workbook()
-    kss = wb.active
-    kss.title = dt("Кол. сметка")
-    known = [name for name, _codes in KSS_ITEMS]
-    extra, sheets = [], []
-    for number, elements in takts:
-        ws = wb.create_sheet(dt("Такт {n}", n=number))
-        refs_all = []
-        for i, element in enumerate(elements, 1):
-            title = f"{dt('Такт {n}', n=number)} - {dt('Елемент {i}', i=i)}"
-            refs = _element_sheet(wb, i, element, title=title)
-            refs_all.append((title, refs))
-            extra += [n for n in refs if n not in known and n not in extra]
-        sheets.append((ws, refs_all))
-    names = known + extra
+    ws = wb.active
+    ws.title = dt("Разпределение")
+    widths = {"A": 1.9, "B": 10, "C": 45, "D": 10, "E": 14}
+    for col, width in widths.items():
+        ws.column_dimensions[col].width = width
+    ws["B1"] = dt("Разпределение на елементите по тактове")
+    ws["B1"].font = Font(name="Calibri", size=14, bold=True)
+    ws["B2"] = f"{dt('Обект:')} {project}"
+    ws["B2"].font = Font(name="Calibri", size=11)
 
-    for ws, refs_all in sheets:
-        def formula(name, refs_all=refs_all):
-            sources = [f"'{title}'!{refs[name]}" for title, refs in refs_all if name in refs]
-            return f"=SUM({','.join(sources)})" if sources else None
-        _kss_sheet(ws, names, formula, stock, prices)
+    def put(r, values, bold=False, fill=None):
+        for col, value in zip("BCDE", values):
+            cell = ws[f"{col}{r}"]
+            cell.value = value
+            cell.font = Font(name="Calibri", size=12, bold=bold)
+            cell.border = BORDER_KSS
+            cell.alignment = Alignment(horizontal="left" if col == "C" else "center", vertical="center")
+            if col == "E":
+                cell.number_format = "#,##0.00"
+            if fill:
+                cell.fill = PatternFill("solid", fgColor=fill)
 
-    def need(name):
-        r = 4 + names.index(name)   # редовете на артикулите са еднакви във всички листове
-        cells = [f"'{ws.title}'!D{r}" for ws, _refs in sheets]
-        return f"=MAX({','.join(cells)})" if cells else None
-    _kss_sheet(kss, names, need, stock, prices)
-    _palette_sheet(wb)
-    wb.calculation.fullCalcOnLoad = True
+    put(4, [dt("Такт"), dt("Кофражен елемент"), dt("Брой"), dt("Площ (m²)")], bold=True, fill=FILL_HEADER)
+    r = 5
+    subtotals = []
+    for number, rows in takts:
+        first = r
+        for label, count, area in rows:
+            put(r, [number, label, count, round(area, 2)])
+            r += 1
+        put(r, ["", dt("Общо такт {n}", n=number), f"=SUM(D{first}:D{r - 1})", f"=SUM(E{first}:E{r - 1})"],
+            bold=True, fill=FILL_COUNT)
+        subtotals.append(r)
+        r += 1
+    put(r, ["", dt("ОБЩО"), "=" + "+".join(f"D{s}" for s in subtotals) if subtotals else 0,
+            "=" + "+".join(f"E{s}" for s in subtotals) if subtotals else 0], bold=True, fill=FILL_TOTAL)
+    ws.freeze_panes = "B5"
+    ws.page_setup.orientation = "portrait"
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
 
     buf = io.BytesIO()
     wb.save(buf)
