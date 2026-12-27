@@ -603,15 +603,6 @@ EN = {
     "🔁 Редене според складовата наличност - сменени панели:": "🔁 Layout by available stock - replaced panels:",
     "✅ Редене според складовата наличност: всички панели по алгоритъма са налични.":
         "✅ Layout by available stock: all panels of the algorithm layout are in stock.",
-    "↔️ Неогледално, където няма шпилки": "↔️ Not mirrored where there are no tie rods",
-    "Само с „Редене според складовата наличност“ и само при недостиг: ако огледалната замяна не "
-    "стига, панелите се сменят поотделно на страните, където не минават шпилки - тесните страни "
-    "на колоните (до 35 см), челата на стените и редовете без шпилки (горните ивици). Където "
-    "минават шпилки, отсрещните страни остават огледални. Отметката се пази в проекта.":
-        "Only with “Layout by available stock” and only when stock is short: if the mirrored replacement is not "
-        "enough, panels are replaced separately on the sides without tie rods - the narrow sides of columns "
-        "(up to 35 cm), wall ends and rows without tie rods (top strips). Where tie rods pass, opposite sides "
-        "stay mirrored. The checkbox is saved with the project.",
     "{k} - не стигат {n} бр.": "{k} - {n} pcs short",
     "- **{e}**: {missing}": "- **{e}**: {missing}",
     "⚠️ Редене според складовата наличност - не може да се нареди изцяло от склада (няма с какво "
@@ -669,6 +660,20 @@ EN = {
         "chosen below.",
     "📊 Създай Excel (КСС и чертежи)": "📊 Create Excel (BoQ and drawings)",
     "Генериране на Excel...": "Generating Excel...",
+    "📄 Файлове по тактовете": "📄 Files by cycles",
+    "PDF: в началото - общата сметка при тактовете; за всеки такт - 3D план само с неговите елементи "
+    "(местата - от 3D плана), сметката на такта и чертежите на елементите му. Excel: „Кол. сметка“ - "
+    "нужното при тактовете, после за всеки такт - лист с неговата сметка и листовете на елементите му. "
+    "Корекциите на бройките не важат тук.":
+        "PDF: first the total bill of quantities for the cycles; for each cycle - a 3D plan with only its elements "
+        "(positions from the 3D plan), the bill of quantities of the cycle and the drawings of its elements. Excel: "
+        "“Bill of quantities” - what is needed for the cycles, then for each cycle - a sheet with its bill of "
+        "quantities and the sheets of its elements. Quantity corrections do not apply here.",
+    "📄 PDF по тактовете": "📄 PDF by cycles",
+    "📊 Excel по тактовете": "📊 Excel by cycles",
+    "Генериране на PDF по тактовете...": "Generating the PDF by cycles...",
+    "📥 Изтегли PDF по тактовете": "📥 Download the PDF by cycles",
+    "📥 Изтегли Excel по тактовете": "📥 Download the Excel by cycles",
     "📥 Изтегли КСС и чертежи (Excel .xlsx)": "📥 Download BoQ and drawings (Excel .xlsx)",
 
     "Език на документа:": "Document language:",
