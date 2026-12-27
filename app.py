@@ -23,7 +23,7 @@ import wood_ends
 import manual_panels
 from drawing_generator import (generate_pdf_drawings, generate_top_view_buf, generate_front_view_buf,
                                group_front_bufs)
-from excel_export import (KSS_ITEMS, generate_excel, stock_to_excel, stock_from_excel,
+from excel_export import (KSS_ITEMS, generate_excel, generate_takt_excel, stock_to_excel, stock_from_excel,
                           prices_from_excel)
 import projects_store
 from accessories_calculator import calculate_accessories
@@ -921,12 +921,13 @@ def save_takt(settings):
 def takt_units(df_calc):
     """
     Единиците за тактовете: всеки брой от реда - отделна (id - от типа, името, размерите и поредния брой, както в
-    3D плана), обединен елемент - една. Сметката и площта - за 1 бр. (реденето по алгоритъма).
+    3D плана), обединен елемент - една. Сметката и площта - за 1 бр. (реденето по алгоритъма). "rows" - индексите
+    на редовете в таблицата, "k" - поредният брой (файловете по тактовете).
     """
     units, seen = [], {}
     for group, items in calc_units(df_calc):
         parts = []
-        for _, row in items:
+        for idx, row in items:
             elem_type = str(row.get("type", "wall"))
             one = row.copy()
             one["count"] = 1
@@ -935,18 +936,18 @@ def takt_units(df_calc):
                 area = element_dims_and_area(elem_type, one)[1]
             except Exception:
                 continue   # грешен ред - предупреждението за размерите е в таб 2
-            parts.append((row, elem_type, bom, area))
+            parts.append((idx, row, elem_type, bom, area))
         if not parts:
             continue
         if group:
             bom = {}
-            for _row, _type, part_bom, _area in parts:
+            for _idx, _row, _type, part_bom, _area in parts:
                 for code, qty in part_bom.items():
                     bom[code] = bom.get(code, 0) + qty
             units.append({"id": "group|" + group_key(group), "label": "🔗 " + group_ui(group), "kind": group_ui(group),
-                          "area": sum(p[3] for p in parts), "bom": bom})
+                          "area": sum(p[4] for p in parts), "bom": bom, "rows": [p[0] for p in parts], "k": 0})
             continue
-        row, elem_type, bom, area = parts[0]
+        idx, row, elem_type, bom, area = parts[0]
         name = "" if pd.isna(row.get("name")) else str(row.get("name"))
         base = "|".join([elem_type, name] + [str(_row_float(row, col, "")) for col in
                                              ("l1_cm", "l2_cm", "l3_cm", "thickness_cm", "height_cm")])
@@ -955,7 +956,7 @@ def takt_units(df_calc):
         cnt = int(_row_float(row, "count", 1))
         for k in range(cnt):
             units.append({"id": f"{base}|{seen[base]}|{k}", "label": label + (f" ({k + 1}/{cnt})" if cnt > 1 else ""),
-                          "kind": label, "area": area, "bom": bom})
+                          "kind": label, "area": area, "bom": bom, "rows": [idx], "k": k})
     return units
 
 def takt_result(df_calc, settings=None):
@@ -1033,8 +1034,7 @@ def update_stock_plan(df_calc):
     """
     on = bool(st.session_state.get("stock_layout_on")) and not df_calc.empty
     stock_df = st.session_state.get("stock_df")
-    mirror = not st.session_state.get("stock_no_mirror")
-    signature = (df_calc.to_json(), None if stock_df is None else stock_df.to_json(), mirror) if on else None
+    signature = (df_calc.to_json(), None if stock_df is None else stock_df.to_json()) if on else None
     if st.session_state.get("stock_plan_signature", None) == signature and "stock_plan" in st.session_state:
         return
     st.session_state.pop("excel_bytes", None)  # старият Excel е с другото разположение
@@ -1059,7 +1059,7 @@ def update_stock_plan(df_calc):
             index[key] = len(elements)
             elements.append([key, layout, cnt])
     available, _ = stock_available()
-    st.session_state["stock_plan"] = plan_project([tuple(e) for e in elements], available, stock_key, mirror)
+    st.session_state["stock_plan"] = plan_project([tuple(e) for e in elements], available, stock_key)
     st.session_state["stock_plan_signature"] = signature
 
 def stock_plan_signature(elem_type, row):
@@ -1855,7 +1855,6 @@ def open_project(pid):
     h = project["std_height_cm"]
     st.session_state["std_height_cm"] = h
     st.session_state["stock_layout_on"] = bool(project.get("stock_layout", False))
-    st.session_state["stock_no_mirror"] = bool(project.get("no_mirror", False))
     choice = f"{h} см"
     if choice in STD_HEIGHT_CHOICES:
         st.session_state["std_height_choice_cm"] = choice
@@ -1870,8 +1869,7 @@ def save_current_project():
         projects_store.save_project(st.session_state["projects"], pid,
                                     elements=st.session_state["edited_df"],
                                     std_height_cm=st.session_state.get("std_height_cm", DEFAULT_HEIGHT_CM),
-                                    stock_layout=st.session_state.get("stock_layout_on", False),
-                                    no_mirror=st.session_state.get("stock_no_mirror", False))
+                                    stock_layout=st.session_state.get("stock_layout_on", False))
 
 def close_project():
     save_current_project()
@@ -2743,12 +2741,6 @@ with tab2:
                        "пренарежда по височина (напр. 300 = 120 + 120 + 60). Когато не може изцяло - частично, с най-малък "
                        "недостиг. Най-големите елементи вземат от склада първи. Аксесоарите не се заменят. "
                        "Отметката се пази в проекта."))
-    st.checkbox(t("↔️ Неогледално, където няма шпилки"), key="stock_no_mirror", on_change=save_current_project,
-                disabled=not st.session_state.get("stock_layout_on"),
-                help=t("Само с „Редене според складовата наличност“ и само при недостиг: ако огледалната замяна не "
-                       "стига, панелите се сменят поотделно на страните, където не минават шпилки - тесните страни "
-                       "на колоните (до 35 см), челата на стените и редовете без шпилки (горните ивици). Където "
-                       "минават шпилки, отсрещните страни остават огледални. Отметката се пази в проекта."))
     render_drawing_notes()   # забележките на AI - точно над таблица 1
     st.subheader(t("✏️ Таблица с кофражни елементи"))
     
@@ -4112,16 +4104,19 @@ def floor_store_for_pdf(drawing, part, current):
     return store, fkey
 
 
-def floor_pdf(drawing, part, current, store, fkey):
-    """3D PDF на един чертеж (на езика на документа - вика се в document_language); фонът - целият лист."""
+def floor_pdf(drawing, part, current, store, fkey, pieces=None, takt=None):
+    """
+    3D PDF на един чертеж (на езика на документа - вика се в document_language); фонът - целият лист.
+    pieces / takt - само елементите на един такт (файловете по тактовете, 27.12.2026); местата - от целия чертеж.
+    """
     info = {"project": current["name"], "client": current["client"] or dt("Няма посочен клиент"),
-            "drawing": drawing,
+            "drawing": drawing, "takt": takt,
             "date": current["date"].strftime("%d.%m.%Y") if hasattr(current["date"], "strftime") else ""}
     background = None
     bg = store.get("bg")
     if bg and st.session_state.get(f"floor_bg_pdf_{fkey}", True):
         background = {"image": Image.open(io.BytesIO(bg["jpeg"])), "cm_per_px": bg["cm_per_px"], "full": True}
-    return generate_floor_pdf(floor_pieces(part), store["positions"], info, background)
+    return generate_floor_pdf(floor_pieces(part) if pieces is None else pieces, store["positions"], info, background)
 
 
 def floor_pdf_all(groups, current):
@@ -4639,7 +4634,90 @@ def render_ai_chat(df_calc, scope="table"):
 
 # === Тактово редене (потребителят, 01.12.2026; логиката - в takt.py и „ТАКТОВО РЕДЕНЕ“ по-горе) ===
 @st.fragment
-def render_takt_tab(df_calc):
+def takt_df(df_calc, tk):
+    """Редовете на такта с бройката в него (обединеният елемент - целият, частите му са по 1 бр.)."""
+    counts = {}
+    for u in tk["units"]:
+        for idx in u["rows"]:
+            counts[idx] = counts.get(idx, 0) + 1
+    order = [idx for idx in df_calc.index if idx in counts]
+    part = df_calc.loc[order].copy()
+    part["count"] = [counts[idx] for idx in order]
+    return part
+
+def takt_files_pdf(df_calc, current, takts, need, n):
+    """
+    PDF по тактовете (потребителят, 27.12.2026): общата сметка при тактовете (най-много в един такт), после за всеки
+    такт - 3D план само с неговите елементи (страница за всеки чертеж, местата - от 3D плана), сметката на такта и
+    чертежите на елементите му (еднаквите - една страница с броя в такта). Без корекциите от таб 2.
+    """
+    out = fitz.open()
+
+    def add(data):
+        with fitz.open(stream=data, filetype="pdf") as doc:
+            out.insert_pdf(doc)
+
+    add(generate_pdf_drawings([], {code: qty for code, qty in need.items() if qty},
+                              {"project": f"{current['name']} - {dt('Кофраж за {n} такта', n=n)}",
+                               "client": current["client"]}).getvalue())
+    floors = {}   # чертеж -> (елементите в 3D плана, местата и фонът) - веднъж за всички тактове
+    groups = [(drawing, part) for drawing, part in drawing_groups(df_calc) if len(part)]
+    for tk in takts:
+        if not tk["units"]:
+            continue
+        keys = {(idx, u["k"]) for u in tk["units"] for idx in u["rows"]}
+        for drawing, part in groups:
+            if drawing not in floors:
+                floors[drawing] = (floor_pieces(part), *floor_store_for_pdf(drawing, part, current))
+            pieces, store, fkey = floors[drawing]
+            mine = [p for p in pieces if (p["row"], p["k"]) in keys]
+            if mine:
+                add(floor_pdf(drawing, part, current, store, fkey, pieces=mine, takt=tk["takt"]))
+        elements = build_drawing_elements(takt_df(df_calc, tk))
+        bom = {}
+        for elem in elements:
+            for code, qty in elem["bom"].items():
+                bom[code] = bom.get(code, 0) + qty
+        add(generate_pdf_drawings(elements, bom, {"project": f"{current['name']} - {dt('Такт {n}', n=tk['takt'])}",
+                                                  "client": current["client"]}).getvalue())
+    data = out.tobytes()
+    out.close()
+    return data
+
+def takt_files_excel(df_calc, takts):
+    """Excel по тактовете: „Кол. сметка“ - нужното при тактовете, после за всеки такт - сметката и елементите му."""
+    data = [(tk["takt"], build_drawing_elements(takt_df(df_calc, tk))) for tk in takts if tk["units"]]
+    return generate_takt_excel(data, kss_stock(), kss_prices()).getvalue()
+
+def render_takt_files(df_calc, current, assign, takts, need, n):
+    """Бутоните за PDF и Excel по тактовете; готовите файлове важат, докато разпределението и езикът са същите."""
+    st.divider()
+    st.subheader(t("📄 Файлове по тактовете"))
+    st.caption(t("PDF: в началото - общата сметка при тактовете; за всеки такт - 3D план само с неговите елементи "
+                 "(местата - от 3D плана), сметката на такта и чертежите на елементите му. Excel: „Кол. сметка“ - "
+                 "нужното при тактовете, после за всеки такт - лист с неговата сметка и листовете на елементите му. "
+                 "Корекциите на бройките не важат тук."))
+    lang = doc_language_select("doc_lang_takt")
+    sig = json.dumps([df_calc.to_json(), sorted(assign.items()), n, lang], ensure_ascii=False, default=str)
+    b1, b2 = st.columns(2)
+    if b1.button(t("📄 PDF по тактовете"), key="takt_make_pdf", type="primary", use_container_width=True):
+        with st.spinner(t("Генериране на PDF по тактовете...")), document_language(lang):
+            st.session_state["takt_pdf"] = (sig, takt_files_pdf(df_calc, current, takts, need, n))
+    if b2.button(t("📊 Excel по тактовете"), key="takt_make_excel", type="primary", use_container_width=True):
+        with st.spinner(t("Генериране на Excel...")), document_language(lang):
+            st.session_state["takt_excel"] = (sig, takt_files_excel(df_calc, takts))
+    d1, d2 = st.columns(2)
+    pdf = st.session_state.get("takt_pdf")
+    if pdf and pdf[0] == sig:
+        d1.download_button(t("📥 Изтегли PDF по тактовете"), pdf[1], key="takt_dl_pdf",
+                           file_name="Teko_Takt_Drawings.pdf", mime="application/pdf", use_container_width=True)
+    excel = st.session_state.get("takt_excel")
+    if excel and excel[0] == sig:
+        d2.download_button(t("📥 Изтегли Excel по тактовете"), excel[1], key="takt_dl_excel",
+                           file_name="Teko_Takt_KSS_i_Chertezhi.xlsx", use_container_width=True,
+                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+def render_takt_tab(df_calc, current):
     st.header(t("7. Тактово редене"))
     st.caption(t("Елементите се разпределят в тактове, приблизително еднакви по кофражна площ (в допуска). Панелите "
                  "и аксесоарите се прехвърлят изцяло между тактовете, затова от всеки артикул е нужно най-голямото "
@@ -4738,6 +4816,7 @@ def render_takt_tab(df_calc):
         save_takt({**settings, "pins": {}})
         st.rerun()
 
+    render_takt_files(df_calc, current, assign, takts, need, n)
     render_ai_chat(df_calc, scope="takt")
 
 
@@ -5115,6 +5194,6 @@ with tab5:
 with tab6:
     render_stock_tab(df_calc)
 with tab7:
-    render_takt_tab(df_calc)
+    render_takt_tab(df_calc, current)
 with tab8:
     render_wood_tab(df_calc, current)
