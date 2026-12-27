@@ -166,6 +166,7 @@ def calculate_tie_rods(
     Шпилки и гайки - по реденето на панелите (потребителят, 14.11.2026; без 1,35 на m² от 10.11):
     на всяко ниво на анкериране (както ригелите - 30, 90, 150 cm и т.н.) по една шпилка на всеки панел
     от страните на _tie_faces. Елемент без нива или със страни до 35 cm - без шпилки.
+    Колона - не по панелите: 2 на ниво за всеки чифт ригели (27.12.2026).
     Гайките са 2 на шпилка.
     Без layout - права стена с панелите width_breakdown_a.
     """
@@ -181,7 +182,11 @@ def calculate_tie_rods(
     if num_levels == 0:
         return empty
 
-    if layout:
+    if layout and layout["type"] == "column":
+        # колона (потребителят, 27.12.2026): шпилките не минават през панелите - отстрани на колоната, извън EX,
+        # стягат двата срещуположни ригела; по 2 на ниво за всеки чифт ригели (A / A1, B / B1 - страните над 35 cm)
+        total_rods = 2 * num_levels * len(_tie_faces(layout))
+    elif layout:
         levels = layout["height_levels"]
         faces = _tie_faces(layout)
         total_rods = sum(len(face["rows"][_row_at_height(levels, y)]) for y in tie_heights for face in faces)
