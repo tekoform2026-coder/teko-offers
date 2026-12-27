@@ -512,12 +512,12 @@ def _draw_views(sheet, layout):
         last = _front_view(sheet, layout, group[0], label_row + 1, starts.get(group[0]["name"]))
 
 
-def _element_sheet(wb, index, element, corrected=()):
+def _element_sheet(wb, index, element, corrected=(), title=None):
     """
-    Лист „Елемент N“; връща {наименование в КСС: адрес на клетката „Кол. общо“}.
+    Лист „Елемент N“ (или title); връща {наименование в КСС: адрес на клетката „Кол. общо“}.
     corrected - наименованията, коригирани в таб 3: в КСС на елемента празни (бройката е само в „Кол. сметка“).
     """
-    ws = wb.create_sheet(dt("Елемент {i}", i=index))
+    ws = wb.create_sheet(title or dt("Елемент {i}", i=index))
     layout = element["layout"]
     count = max(1, int(element.get("count", 1)))
 
@@ -599,14 +599,16 @@ def _kss_sheet(ws, names, quantity, stock=None, prices=None):
         dims, area = KSS_DIMENSIONS.get(name, (None, None))
         weight = KSS_WEIGHTS.get(name)
         qty = stock.get(name)
+        # прости формули като във файла (потребителят, 27.12.2026): без IF / N - празният текст "" при копиране
+        # като стойности даваше #VALUE!; без цена - 0, скрита от формата
         values = {
             "B": dt_item(name), "C": dt("бр"), "D": quantity(name), "E": prices.get(name),
-            "F": f'=IF(E{r}="","",N(D{r})*E{r})',
-            "G": f'=IF(E{r}="","",ROUND(E{r}*(100-{discount})/100,2))',
-            "H": f'=IF(E{r}="","",N(D{r})*G{r})',
+            "F": f"=D{r}*E{r}",
+            "G": f"=ROUND(E{r}*(100-{discount})/100,2)",
+            "H": f"=D{r}*G{r}",
             "I": dims, "J": area, "K": weight,
-            "L": f'=IF(K{r}="","",N(D{r})*K{r})' if weight else None,
-            "N": f'=IF(J{r}="","",N(D{r})*J{r})' if area else None,
+            "L": f"=D{r}*K{r}" if weight else None,
+            "N": f"=D{r}*J{r}" if area else None,
             "P": qty, "Q": f'=IF(P{r}="","",P{r}-N(D{r}))',
         }
         for col in "BCDEFGHIJKLNPQ":
@@ -750,6 +752,49 @@ def generate_excel(elements, stock=None, prices=None, corrections=None, totals=N
         return f"=SUM({','.join(sources)})" if sources else None
 
     _kss_sheet(kss, [name for name, _codes in KSS_ITEMS] + extra, formula, stock, prices)
+    _palette_sheet(wb)
+    wb.calculation.fullCalcOnLoad = True
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+def generate_takt_excel(takts, stock=None, prices=None):
+    """
+    Excel по тактовете (потребителят, 27.12.2026): „Кол. сметка“ - нужното при тактовете (=MAX от листовете на
+    тактовете - най-много в един такт), после за всеки такт лист „Такт N“ (КСС като „Кол. сметка“, сборът от
+    елементите му) и листовете на елементите му („Такт N - Елемент i“).
+    takts: [(номер на такта, [елементи като в generate_excel - бройката е тази в такта])].
+    """
+    wb = Workbook()
+    kss = wb.active
+    kss.title = dt("Кол. сметка")
+    known = [name for name, _codes in KSS_ITEMS]
+    extra, sheets = [], []
+    for number, elements in takts:
+        ws = wb.create_sheet(dt("Такт {n}", n=number))
+        refs_all = []
+        for i, element in enumerate(elements, 1):
+            title = f"{dt('Такт {n}', n=number)} - {dt('Елемент {i}', i=i)}"
+            refs = _element_sheet(wb, i, element, title=title)
+            refs_all.append((title, refs))
+            extra += [n for n in refs if n not in known and n not in extra]
+        sheets.append((ws, refs_all))
+    names = known + extra
+
+    for ws, refs_all in sheets:
+        def formula(name, refs_all=refs_all):
+            sources = [f"'{title}'!{refs[name]}" for title, refs in refs_all if name in refs]
+            return f"=SUM({','.join(sources)})" if sources else None
+        _kss_sheet(ws, names, formula, stock, prices)
+
+    def need(name):
+        r = 4 + names.index(name)   # редовете на артикулите са еднакви във всички листове
+        cells = [f"'{ws.title}'!D{r}" for ws, _refs in sheets]
+        return f"=MAX({','.join(cells)})" if cells else None
+    _kss_sheet(kss, names, need, stock, prices)
     _palette_sheet(wb)
     wb.calculation.fullCalcOnLoad = True
 
