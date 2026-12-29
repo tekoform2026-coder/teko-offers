@@ -730,18 +730,10 @@ EN = {
     "„1. Оферта – софтуер.xlsx“.":
         "The saved stock (without unsaved changes in the table) and the project needs, laid out like "
         "“1. Оферта – софтуер.xlsx”.",
-    "Excel с наличност („1. Оферта – софтуер.xlsx“ или „1. Наличности.xlsx“ - колони Елемент, Мярка, Наличност в "
-    "склада):":
-        "Excel with stock (“1. Оферта – софтуер.xlsx” or “1. Наличности.xlsx” - columns Елемент, Мярка, Наличност "
-        "в склада):",
     "Наличност в склада": "Stock in warehouse",
     "Нужно за проекта": "Needed for the project",
     "Остават": "Remaining",
-    "📥 Зареди от Excel": "📥 Load from Excel",
-    "Заменя цялата таблица с тази от файла и я записва.": "Replaces the whole table with the one in the file and saves it.",
     "Файлът не може да се прочете: {error}": "The file cannot be read: {error}",
-    "Във файла няма редове под „Елемент“.": "The file has no rows under “Елемент”.",
-    "✅ Заредени {n} реда от Excel.": "✅ Loaded {n} rows from Excel.",
     # обединени елементи (27.11.2026)
     "🔗 Обединен елемент": "🔗 Combined element",
     "Частите на един обединен елемент (от таб 2 - „🔗 Обедини“) - в сметките, PDF, Excel и офертата излизат като "
@@ -1089,6 +1081,43 @@ EN = {
     "📥 Изтегли PDF (с дъски)": "📥 Download PDF (with timber)",
     "📥 Изтегли Excel (с дъски)": "📥 Download Excel (with timber)",
     "📥 Изтегли оферта (с дъски)": "📥 Download offer (with timber)",
+    # Наличност от различни документи (29.12.2026)
+    '📥 Зареди наличност от файл': '📥 Load stock from a file',
+    'Excel (всички листове), CSV, Word, PDF - чете програмата; снимка и сканиран PDF - Gemini. Колоните и артикулите се разпознават сами, неразпознатите се съпоставят на ръка (запомня се за следващия файл). Обновяват се само артикулите от файла - другите остават. Записва се след „✅ Потвърди и запиши“; предишната наличност остава в историята.': 'Excel (all sheets), CSV, Word, PDF - read by the program; photo and scanned PDF - Gemini. Columns and items are recognised automatically, unrecognised ones are matched by hand (remembered for the next file). Only the items in the file are updated - the others stay. Saved after "✅ Confirm and save"; the previous stock stays in the history.',
+    'Файл с наличност:': 'Stock file:',
+    'Как да се прочете:': 'How to read it:',
+    'С AI (Gemini)': 'With AI (Gemini)',
+    'Автоматично - таблицата се чете от програмата, снимка и сканиран PDF - с AI. „С AI“ - и за файл с необичайна подредба (изразходва от ограничението на ключа).': 'Automatic - the table is read by the program, photo and scanned PDF - with AI. "With AI" - also for a file with an unusual layout (uses the key\'s quota).',
+    '🔍 Прочети файла': '🔍 Read the file',
+    '**{file}**: {n} реда - разпознати {ok}, за избор {unknown}, без бройка {no_qty}.': '**{file}**: {n} rows - recognised {ok}, to choose {unknown}, without quantity {no_qty}.',
+    'Ще се обновят {updated}, без промяна {unchanged}, нови редове {added}, пропуснати {skipped}; {missing} артикула от склада ги няма във файла - остават, както са.': 'To be updated {updated}, unchanged {unchanged}, new rows {added}, skipped {skipped}; {missing} stock items are not in the file - they stay as they are.',
+    '✅ Потвърди и запиши': '✅ Confirm and save',
+    '✅ Наличността е обновена от „{file}“: обновени {updated}, нови {added}, без промяна {unchanged}.': '✅ Stock updated from "{file}": updated {updated}, new {added}, unchanged {unchanged}.',
+    'Таблица във файла:': 'Table in the file:',
+    'реда': 'rows',
+    'Таблицата е празна.': 'The table is empty.',
+    'Колоните - намерени сами': 'Columns - found automatically',
+    '⚠️ Колоните не са намерени - посочете ги': '⚠️ Columns not found - select them',
+    'Ред със заглавията (във файла):': 'Header row (in the file):',
+    'Наличност': 'Stock',
+    'Посочете колоните с наименованието и наличността.': 'Select the columns with the name and the stock.',
+    '🤖 Прочетено с AI ({model}) - проверете бройките.': '🤖 Read with AI ({model}) - check the quantities.',
+    'AI не намери артикули във файла.': 'AI found no items in the file.',
+    'Gemini чете наличността...': 'Gemini is reading the stock...',
+    'Файлът се чете с AI, но няма ключ за Gemini (GEMINI_API_KEY).': 'The file is read with AI, but there is no Gemini key (GEMINI_API_KEY).',
+    'Ред': 'Row',
+    'Във файла': 'In the file',
+    'Код': 'Code',
+    'Кол. във файла': 'Qty in file',
+    '→ Артикул в склада': '→ Stock item',
+    '„➕ Нов ред“ - добавя се в склада с името от файла; „— пропусни —“ - не се ползва.': '"➕ Нов ред" (new row) - added to the stock with the name from the file; "— пропусни —" (skip) - not used.',
+    'Разпознат': 'Recognised',
+    '✅ име': '✅ name',
+    '🧠 запомнено': '🧠 remembered',
+    '🔤 код': '🔤 code',
+    '⚠️ изберете': '⚠️ choose',
+    '➕ Събрани от няколко реда във файла: {items}': '➕ Summed from several rows in the file: {items}',
+    '{n} реда не са съпоставени - изберете артикул, „➕ Нов ред“ или „— пропусни —“.': '{n} rows are not matched - choose an item, "➕ Нов ред" (new row) or "— пропусни —" (skip).',
 }
 
 # Инструкцията за ръчно въвеждане (таб 1)
