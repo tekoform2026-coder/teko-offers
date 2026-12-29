@@ -8,8 +8,7 @@ use_archive) всяка промяна се записва и в таблица�
 stock_layout (отметката „Редене според складовата наличност“), corrections (корекциите на бройките в таб 3:
 {код: [коригиран брой, изчислен брой при корекцията]}; 26.11.2026), takt (тактовото редене: {"count", "tol",
 "use", "pins"}; 01.12.2026 - в архива колона „Тактове“, JSON), wood („🪵 Без малки панели“: {"avoid", "max_cm",
-"rod_kn", "rods", "skip"}; 14.12.2026 - колона „Без малки панели“, JSON), no_mirror (отметката „Неогледално, където
-няма шпилки“; 21.12.2026 - колона „Неогледално по склада“, „да“), panels (ръчната корекция на панелите в раздел 2:
+"rod_kn", "rods", "skip"}; 14.12.2026 - колона „Без малки панели“, JSON), panels (ръчната корекция на панелите в раздел 2:
 {ключ на елемента: [{"face", "r", "h", "i", "total", "widths"}]}; 22.12.2026 - колона „Ръчни панели“, JSON).
 
 Складовата наличност (таб 6) е обща за всички проекти: load_stock() / save_stock(), в архива - лист „Наличност“;
@@ -83,7 +82,7 @@ def _now(now):
 
 def new_project(store, name, client="", project_date=None, std_height_cm=270, elements=None, now=None,
                 stock_layout=False, corrections=None, drawings=None, floor=None, takt=None, floor_bg=None,
-                wood=None, no_mirror=False, panels=None):
+                wood=None, panels=None):
     """Създава празен проект и връща неговото id."""
     stamp = _now(now)
     pid = uuid.uuid4().hex
@@ -97,7 +96,6 @@ def new_project(store, name, client="", project_date=None, std_height_cm=270, el
         "elements": None if elements is None else elements.copy(),
         "std_height_cm": std_height_cm,
         "stock_layout": bool(stock_layout),
-        "no_mirror": bool(no_mirror),
         "corrections": dict(corrections or {}),
         "takt": dict(takt or {}),
         "wood": dict(wood or {}),
@@ -125,7 +123,7 @@ def get_project(store, pid):
 
 
 def save_project(store, pid, elements=None, std_height_cm=None, now=None, stock_layout=None, corrections=None,
-                 takt=None, wood=None, no_mirror=None, panels=None):
+                 takt=None, wood=None, panels=None):
     """
     Записва таблицата, височината, редене по склада, корекциите на бройките (таб 3) и тактовото редене в проекта;
     „Последна промяна“ се мени само ако има промяна.
@@ -142,9 +140,6 @@ def save_project(store, pid, elements=None, std_height_cm=None, now=None, stock_
         changed = True
     if stock_layout is not None and bool(stock_layout) != project.get("stock_layout", False):
         project["stock_layout"] = bool(stock_layout)
-        changed = True
-    if no_mirror is not None and bool(no_mirror) != project.get("no_mirror", False):
-        project["no_mirror"] = bool(no_mirror)
         changed = True
     if corrections is not None and dict(corrections) != project.get("corrections", {}):
         project["corrections"] = dict(corrections)
@@ -187,8 +182,7 @@ def duplicate_project(store, pid, now=None):
                        src["std_height_cm"], src["elements"], now=now,
                        stock_layout=src.get("stock_layout", False), corrections=src.get("corrections"),
                        drawings=src.get("drawings"), floor=src.get("floor"), takt=src.get("takt"),
-                       floor_bg=src.get("floor_bg"), wood=src.get("wood"), no_mirror=src.get("no_mirror", False),
-                       panels=src.get("panels"))
+                       floor_bg=src.get("floor_bg"), wood=src.get("wood"), panels=src.get("panels"))
 
 
 def delete_project(store, pid):
@@ -389,6 +383,21 @@ def save_stock(stock_df, now=None):
     return stamp
 
 
+def load_stock_map():
+    """Запомненото съпоставяне {име във файла: артикул в склада (или „— пропусни —“)}; без архив - {}."""
+    if _archive is None:
+        return {}
+    return _archive.load_stock_map()
+
+
+def save_stock_map(mapping, now=None):
+    """Записва съпоставянето в архива (лист „Наличност - съпоставяне“); връща времето на записа."""
+    stamp = _now(now)
+    if _archive is not None:
+        _archive.write_stock_map(mapping, stamp)
+    return stamp
+
+
 def load_prices():
     """Единичните цени от архива: (таблица Елемент / Ед. цена, последна промяна); без архив или празен лист -
     (None, None)."""
@@ -546,6 +555,8 @@ ELEMENTS_SHEET = "Елементи"
 PROJECT_HEADER = ["id", "Име", "Клиент", "Дата", "Създаден", "Последна промяна",
                   "Стандартна височина", "Изтрит", "Редене по склада", "Корекции", "Тактове",
                   "Без малки панели", "Неогледално по склада", "Ръчни панели"]
+# „Неогледално по склада“ - не се ползва (отметката е махната, 27.12.2026); колоната остава празна, за да не се
+# разместят „Ръчни панели“ в съществуващия лист (колоните се четат по място)
 ELEMENT_HEADER = ["project_id", "Ред №"] + ELEMENT_COLUMNS
 DELETED_MARK = "да"
 STOCK_LAYOUT_MARK = "да"   # „Редене по склада“ - отметката е включена
@@ -560,6 +571,9 @@ STOCK_HISTORY_HEADER = ["Заменена на"] + STOCK_HEADER
 PRICES_SHEET = "Цени"
 PRICE_COLUMNS = ["Елемент", "Ед. цена"]
 PRICES_HEADER = ["Ред №"] + PRICE_COLUMNS + ["Последна промяна"]
+# Съпоставянето на имената от файловете с наличност (потребителят, 29.12.2026) - запомня се за следващия файл
+STOCK_MAP_SHEET = "Наличност - съпоставяне"
+STOCK_MAP_HEADER = ["Име във файла", "Артикул в склада", "Последна промяна"]
 # Чертежите на проектите (потребителят, 30.11.2026) - файлът е в Drive, тук - ID-то му, забележките на AI и местата
 DRAWINGS_SHEET = "Чертежи"
 DRAWINGS_HEADER = ["project_id", "Ред №", "Чертеж", "Файл в Drive", "Име на файла", "Тип", "Размер (байта)",
@@ -571,10 +585,10 @@ FLOOR_HEADER = ["project_id", "Ред №", "Чертеж", "Места", "По�
 
 class GoogleSheetsArchive:
     """
-    Таблица „TEKO Проекти“ със седем листа: „Проекти“ (един ред = проект), „Елементи“
+    Таблица „TEKO Проекти“ с осем листа: „Проекти“ (един ред = проект), „Елементи“
     (един ред = елемент, с project_id), „Наличност“ (складовата наличност, обща за всички проекти),
     „Наличност - история“ (предишните наличности - резервно копие при всеки запис), „Цени“ (единичните цени
-    за „Кол. сметка“ в Excel), „Чертежи“ (един ред = чертеж на проект, файлът - в Drive) и „3D план“ (местата
+    за „Кол. сметка“ в Excel), „Наличност - съпоставяне“ (имената от файловете с наличност -> артикулите), „Чертежи“ (един ред = чертеж на проект, файлът - в Drive) и „3D план“ (местата
     на елементите, един ред = чертеж на проект).
     Листовете и заглавията се създават при първото пускане.
     spreadsheet е gspread.Spreadsheet (или същият интерфейс в тестовете).
@@ -586,6 +600,7 @@ class GoogleSheetsArchive:
         self.stock = self._sheet(spreadsheet, STOCK_SHEET, STOCK_HEADER)
         self.stock_history = self._sheet(spreadsheet, STOCK_HISTORY_SHEET, STOCK_HISTORY_HEADER)
         self.prices = self._sheet(spreadsheet, PRICES_SHEET, PRICES_HEADER)
+        self.stock_map = self._sheet(spreadsheet, STOCK_MAP_SHEET, STOCK_MAP_HEADER)
         self.drawings = self._sheet(spreadsheet, DRAWINGS_SHEET, DRAWINGS_HEADER)
         self.floor = self._sheet(spreadsheet, FLOOR_SHEET, FLOOR_HEADER)
 
@@ -629,7 +644,7 @@ class GoogleSheetsArchive:
         store = {}
         for row in self._values(self.projects):
             row = list(row) + [""] * (len(PROJECT_HEADER) - len(row))
-            pid, name, client, day, created, modified, height, deleted, by_stock, corrections, takt, wood, no_mirror, panels = \
+            pid, name, client, day, created, modified, height, deleted, by_stock, corrections, takt, wood, _no_mirror, panels = \
                 row[:len(PROJECT_HEADER)]
             if not pid or str(deleted).strip().lower() == DELETED_MARK:
                 continue
@@ -641,7 +656,6 @@ class GoogleSheetsArchive:
                 "elements": _elements_from_rows([r[2:] for r in rows]),
                 "std_height_cm": int(height) if height != "" else 270,
                 "stock_layout": str(by_stock).strip().lower() == STOCK_LAYOUT_MARK,
-                "no_mirror": str(no_mirror).strip().lower() == STOCK_LAYOUT_MARK,
                 "corrections": _parse_corrections(corrections),
                 "takt": _parse_takt(takt),
                 "wood": _parse_takt(wood),
@@ -667,7 +681,7 @@ class GoogleSheetsArchive:
                   json.dumps(project["corrections"], ensure_ascii=False) if project.get("corrections") else "",
                   json.dumps(project["takt"], ensure_ascii=False) if project.get("takt") else "",
                   json.dumps(project["wood"], ensure_ascii=False) if project.get("wood") else "",
-                  STOCK_LAYOUT_MARK if project.get("no_mirror") else "",
+                  "",   # „Неогледално по склада“ - не се ползва
                   json.dumps(project["panels"], ensure_ascii=False) if project.get("panels") else ""]
         number = self._project_row_number(project["id"])
         if number is None:
@@ -772,6 +786,19 @@ class GoogleSheetsArchive:
         prices_df["Ед. цена"] = pd.to_numeric(prices_df["Ед. цена"], errors="coerce")
         modified = _parse_datetime(rows[0][3]) if rows[0][3] != "" else None
         return prices_df, modified
+
+    def load_stock_map(self):
+        return {str(r[0]): str(r[1]) for r in self._values(self.stock_map) if len(r) > 1 and str(r[0]).strip()}
+
+    def write_stock_map(self, mapping, modified):
+        """Целият лист наново (съпоставянията са малко - стотици реда)."""
+        count = len(self.stock_map.col_values(1))
+        if count > 1:
+            self.stock_map.delete_rows(2, count)
+        stamp = modified.isoformat(timespec="seconds")
+        values = [[key, target, stamp] for key, target in sorted(mapping.items())]
+        if values:
+            self.stock_map.append_rows(values, value_input_option="RAW")
 
     def write_prices(self, rows, modified):
         """Старите редове се трият, новите се добавят (с „Последна промяна“ на първия)."""
