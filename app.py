@@ -26,6 +26,7 @@ from drawing_generator import (generate_pdf_drawings, generate_top_view_buf, gen
 from excel_export import (KSS_ITEMS, generate_excel, takt_distribution_excel, stock_to_excel, stock_from_excel,
                           prices_from_excel)
 import projects_store
+import stock_import
 from accessories_calculator import calculate_accessories
 from teko_calculator import (solve_height_cm, layout_element, count_panels, is_compensator_row, thickness_label,
                              panel_height_cm, format_panel_code, PANEL_ROW_15,
@@ -795,7 +796,7 @@ def get_element_accessories(elem_type, row, layout=None):
 # Таблицата се редактира в таб 6 и се пази в архива (лист „Наличност“, обща за всички проекти);
 # без архив - само докато страницата е отворена. Празен архив - този списък с празна наличност.
 # Складът - същите артикули и ред като „Кол. сметка“ в Excel („1. Оферта – софтуер.xlsx“, потребителят 18.11.2026);
-# наличността не е в кода - зарежда се от Excel („📥 Зареди от Excel“) или се пише в таблицата
+# наличността не е в кода - зарежда се от файл („📥 Зареди наличност от файл“, stock_import.py) или се пише в таблицата
 STOCK_ITEMS = [(name, "бр") for name, _codes in KSS_ITEMS]
 STOCK_COLUMNS = ["Елемент", "Мярка", "Остава"]
 
@@ -3285,6 +3286,197 @@ def render_offer_tab(df_calc, current):
                 )
 
 
+# === Наличност от различни документи (потребителят, 29.12.2026): stock_import.py ===
+STOCK_HOW = {"име": "✅ име", "запомнено": "🧠 запомнено", "код": "🔤 код", "двусмислено": "⚠️ изберете", "": "❓",
+             "AI": "🤖 AI"}
+
+
+def stock_map():
+    """Запомненото съпоставяне (имената от файловете -> артикулите) - веднъж за сесията."""
+    if "stock_map" not in st.session_state:
+        try:
+            st.session_state["stock_map"] = projects_store.load_stock_map()
+        except Exception:  # noqa: BLE001 - без архив - само в сесията
+            st.session_state["stock_map"] = {}
+    return st.session_state["stock_map"]
+
+
+def read_stock_file(uploaded, use_ai):
+    """Чете файла в st.session_state["stock_import"]: таблиците (или редовете от AI) и бележките."""
+    data = uploaded.getvalue()
+    job = {"file": uploaded.name, "size": uploaded.size, "tables": [], "records": None, "notes": [], "model": None}
+    tables = None
+    if not use_ai:
+        try:
+            tables = stock_import.read_tables(uploaded.name, data)
+        except stock_import.NeedsAI:
+            use_ai = True
+        except Exception as exc:  # noqa: BLE001 - грешен файл
+            st.session_state["stock_import"] = None
+            st.error(t("Файлът не може да се прочете: {error}", error=exc))
+            return
+    if use_ai:
+        if not api_key:
+            st.error(t("Файлът се чете с AI, но няма ключ за Gemini (GEMINI_API_KEY)."))
+            return
+        try:
+            with st.spinner(t("Gemini чете наличността...")):
+                records, notes, model = stock_import.read_with_ai(api_key, uploaded.name, data, language=ui_lang(),
+                                                                  tables=tables)
+        except Exception as exc:  # noqa: BLE001
+            st.error(t("⚠️ Грешка: {error}", error=exc))
+            return
+        job.update(records=records, notes=notes, model=model)
+    else:
+        job["tables"] = tables
+        job["table"] = stock_import.best_table(tables)
+    st.session_state["stock_import"] = job
+    st.session_state["stock_import_n"] = st.session_state.get("stock_import_n", 0) + 1   # нови ключове на полетата
+
+
+def stock_import_columns(job, n):
+    """Таблицата и колоните (намерени сами, сменят се на ръка) -> редовете от файла."""
+    tables = job["tables"]
+    if len(tables) > 1:
+        labels = [f"{tb['source']} ({len(tb['rows'])} {t('реда')})" for tb in tables]
+        job["table"] = st.selectbox(t("Таблица във файла:"), range(len(tables)), index=job["table"],
+                                    format_func=lambda k: labels[k], key=f"stock_imp_table_{n}")
+    rows = tables[job["table"]]["rows"]
+    if not rows:
+        st.warning(t("Таблицата е празна."))
+        return []
+    header, found = stock_import.find_header(rows)
+    ok = header is not None and found.get("qty") is not None
+    width = max(len(r) for r in rows[:stock_import.HEADER_ROWS + 50])
+    with st.expander(t("Колоните - намерени сами") if ok else t("⚠️ Колоните не са намерени - посочете ги"),
+                     expanded=not ok):
+        line = st.number_input(t("Ред със заглавията (във файла):"), min_value=1, max_value=len(rows),
+                               value=(header or 0) + 1, key=f"stock_imp_header_{n}_{job['table']}")
+        head = rows[line - 1]
+        if line - 1 != header:
+            found = stock_import.find_columns(head)
+        letter = lambda j: chr(65 + j) if j < 26 else chr(64 + j // 26) + chr(65 + j % 26)
+        options = [None] + list(range(width))
+        label = lambda j: "—" if j is None else (f"{letter(j)}: {head[j]}" if j < len(head) and str(head[j]).strip()
+                                                 else letter(j))
+        columns = {}
+        for col, (key, title) in zip(st.columns(4), (("name", "Наименование"), ("qty", "Наличност"),
+                                                     ("unit", "Мярка"), ("code", "Код"))):
+            columns[key] = col.selectbox(t(title), options, index=options.index(found.get(key)), format_func=label,
+                                         key=f"stock_imp_{key}_{n}_{job['table']}_{line}")
+    if columns["name"] is None or columns["qty"] is None:
+        st.warning(t("Посочете колоните с наименованието и наличността."))
+        return []
+    return stock_import.table_records(rows, line - 1, columns)
+
+
+def render_stock_import():
+    """„📥 Зареди наличност от файл“: файлът -> преглед „във файла -> в склада“ -> „Потвърди и запиши“."""
+    st.subheader(t("📥 Зареди наличност от файл"))
+    st.caption(t("Excel (всички листове), CSV, Word, PDF - чете програмата; снимка и сканиран PDF - Gemini. Колоните "
+                 "и артикулите се разпознават сами, неразпознатите се съпоставят на ръка (запомня се за следващия "
+                 "файл). Обновяват се само артикулите от файла - другите остават. Записва се след „✅ Потвърди и "
+                 "запиши“; предишната наличност остава в историята."))
+    uploaded = st.file_uploader(t("Файл с наличност:"), key="stock_upload",
+                                type=["xlsx", "xlsm", "xls", "csv", "txt", "docx", "pdf", "png", "jpg", "jpeg", "webp"])
+    col_how, col_read = st.columns([3, 1], vertical_alignment="bottom")
+    how = col_how.radio(t("Как да се прочете:"), ["Автоматично", "С AI (Gemini)"], format_func=t, horizontal=True,
+                        key="stock_import_how",
+                        help=t("Автоматично - таблицата се чете от програмата, снимка и сканиран PDF - с AI. "
+                               "„С AI“ - и за файл с необичайна подредба (изразходва от ограничението на ключа)."))
+    if col_read.button(t("🔍 Прочети файла"), key="stock_import_read", disabled=uploaded is None,
+                       use_container_width=True):
+        read_stock_file(uploaded, how != "Автоматично")
+    if st.session_state.get("stock_imported"):
+        st.success(st.session_state.pop("stock_imported"))
+    job = st.session_state.get("stock_import")
+    if not job:
+        return
+    if uploaded is None or uploaded.name != job["file"] or uploaded.size != job["size"]:
+        st.session_state["stock_import"] = None
+        return
+    n = st.session_state.get("stock_import_n", 0)
+    ai = job["records"] is not None
+    if ai:
+        st.info(t("🤖 Прочетено с AI ({model}) - проверете бройките.", model=job["model"]))
+        for note in job["notes"]:
+            st.caption("🤖 " + note)
+        records = job["records"]
+    else:
+        records = stock_import_columns(job, n)
+    if not records:
+        if ai:
+            st.warning(t("AI не намери артикули във файла."))
+        return
+    stock_df = st.session_state["stock_df"]
+    names = [str(x) for x in stock_df["Елемент"].tolist() if pd.notna(x) and str(x).strip()]
+    matched = stock_import.match_records(records, names, stock_map(), stock_key)
+    old = dict(zip(stock_df["Елемент"].astype(str), pd.to_numeric(stock_df["Остава"], errors="coerce")))
+    choices = names + [stock_import.NEW_ROW, stock_import.SKIP]
+    view = pd.DataFrame([{
+        "line": r["line"], "name": r["name"], "code": r["code"], "unit": r["unit"], "qty": r["qty"],
+        "target": r["target"] or (stock_import.SKIP if r["qty"] is None else None),
+        "old": old.get(r["target"]) if r["target"] else None,
+        "how": t(STOCK_HOW[r["how"]]) + (f" ({' / '.join(r['options'])})" if r["options"] else "")}
+        for r in matched])
+    view["qty"] = pd.to_numeric(view["qty"], errors="coerce")
+    view["old"] = pd.to_numeric(view["old"], errors="coerce")
+    st.markdown(t("**{file}**: {n} реда - разпознати {ok}, за избор {unknown}, без бройка {no_qty}.",
+                  file=job["file"], n=len(view), ok=sum(1 for r in matched if r["target"]),
+                  unknown=int(view["target"].isna().sum()), no_qty=int(view["qty"].isna().sum())))
+    shown = ["line", "name"] + (["code"] if view["code"].astype(bool).any() else []) + ["unit", "qty", "target",
+                                                                                         "old", "how"]
+    edited = st.data_editor(
+        view, hide_index=True, use_container_width=True, column_order=shown,
+        height=min(35 * (len(view) + 1) + 3, 600), disabled=["line", "name", "code", "unit", "old", "how"],
+        column_config={"line": st.column_config.NumberColumn(t("Ред"), width=50, format="%d"),
+                       "name": st.column_config.TextColumn(t("Във файла"), width=240),
+                       "code": st.column_config.TextColumn(t("Код"), width=90),
+                       "unit": st.column_config.TextColumn(t("Мярка"), width=60),
+                       "qty": st.column_config.NumberColumn(t("Кол. във файла"), width=100, format="%g", min_value=0),
+                       "target": st.column_config.SelectboxColumn(
+                           t("→ Артикул в склада"), options=choices, width=240,
+                           help=t("„➕ Нов ред“ - добавя се в склада с името от файла; „— пропусни —“ - не се "
+                                  "ползва.")),
+                       "old": st.column_config.NumberColumn(t("Беше"), width=70, format="%g"),
+                       "how": st.column_config.TextColumn(t("Разпознат"), width=140)},
+        key=f"stock_import_editor_{n}")
+    rows = edited.to_dict("records")
+    new_stock, report = stock_import.apply_import(stock_df, rows)
+    missing = len(set(names) - {r["target"] for r in rows})
+    st.caption(t("Ще се обновят {updated}, без промяна {unchanged}, нови редове {added}, пропуснати {skipped}; "
+                 "{missing} артикула от склада ги няма във файла - остават, както са.", missing=missing,
+                 **{k: report[k] for k in ("updated", "unchanged", "added", "skipped")}))
+    if report["summed"]:
+        st.caption(t("➕ Събрани от няколко реда във файла: {items}", items=", ".join(report["summed"])))
+    pending = sum(1 for r in rows if not r["target"] or (isinstance(r["target"], float) and pd.isna(r["target"])))
+    if pending:
+        st.warning(t("{n} реда не са съпоставени - изберете артикул, „➕ Нов ред“ или „— пропусни —“.", n=pending))
+    col_ok, col_cancel = st.columns(2)
+    if col_ok.button(t("✅ Потвърди и запиши"), type="primary", disabled=bool(pending), key="stock_import_ok",
+                     use_container_width=True):
+        mapping = dict(stock_map())
+        for rec, row in zip(matched, rows):   # и „пропусни“; не - същото име (разпознава се и така) и новите редове
+            if rec["how"] != "име" and row["target"] and row["target"] != stock_import.NEW_ROW:
+                mapping[stock_import.map_key(rec)] = row["target"]
+        if mapping != stock_map():
+            st.session_state["stock_map"] = mapping
+            try:
+                projects_store.save_stock_map(mapping)
+            except Exception as exc:  # noqa: BLE001 - съпоставянето остава в сесията
+                st.session_state["stock_error"] = f"{type(exc).__name__}: {exc}"
+        store_stock(new_stock)
+        st.session_state.pop("stock_editor", None)
+        st.session_state["stock_import"] = None
+        st.session_state["stock_imported"] = t(
+            "✅ Наличността е обновена от „{file}“: обновени {updated}, нови {added}, без промяна {unchanged}.",
+            file=job["file"], **{k: report[k] for k in ("updated", "added", "unchanged")})
+        st.rerun()
+    if col_cancel.button(t("✖ Откажи"), key="stock_import_cancel", use_container_width=True):
+        st.session_state["stock_import"] = None
+        st.rerun(scope="fragment")
+
+
 @st.fragment
 def render_stock_tab(df_calc):
     st.header(t("6. Складова наличност"))
@@ -3349,24 +3541,7 @@ def render_stock_tab(df_calc):
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                        help=t("Записаната наличност (без незаписаните промени в таблицата) и нужното за проекта, "
                               "подредени като „1. Оферта – софтуер.xlsx“."), key="download_stock")
-    uploaded = st.file_uploader(t("Excel с наличност („1. Оферта – софтуер.xlsx“ или „1. Наличности.xlsx“ - колони "
-                                  "Елемент, Мярка, Наличност в склада):"), type=["xlsx"], key="stock_upload")
-    if uploaded is not None and st.button(t("📥 Зареди от Excel"), key="load_stock",
-                                          help=t("Заменя цялата таблица с тази от файла и я записва.")):
-        try:
-            loaded = stock_from_excel(uploaded)
-        except Exception as exc:  # noqa: BLE001 - грешен файл
-            st.error(t("Файлът не може да се прочете: {error}", error=exc))
-        else:
-            if loaded.empty:
-                st.error(t("Във файла няма редове под „Елемент“."))
-            else:
-                store_stock(loaded)
-                st.session_state.pop("stock_editor", None)
-                st.session_state["stock_loaded"] = len(loaded)
-                st.rerun()
-    if st.session_state.get("stock_loaded"):
-        st.success(t("✅ Заредени {n} реда от Excel.", n=st.session_state.pop("stock_loaded")))
+    render_stock_import()
 
 
 # === 3D план на етажа (таб 2, потребителят 22.11.2026) ===
